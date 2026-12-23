@@ -37,7 +37,7 @@ FIRST_NOTE = ('1. ในเกม ชี้ที่ไอเทมแล้ว�
               'กด Alt ค้างจะเห็น item level และ tier ทำให้อ่านแม่นขึ้น')
 NEXT_NOTE = 'ทำแต่ละขั้นแล้วกด Ctrl+C ที่ชิ้นนั้นในเกม ขั้นต่อไปจะขึ้นบนเกม'
 CARDS = 20                      # so many cards can be had back
-Card = namedtuple('Card', 'gear going item lines riddles plans tellers asked mine rarity exact fields')
+Card = namedtuple('Card', 'gear going item lines riddles plans tellers asked holds mine rarity exact fields')
 
 
 def _way(mod):
@@ -89,7 +89,7 @@ class Page:
         self.lines, self.riddles = [], []       # [Line], [Riddle]
         self.plans, self.tellers, self.reach = None, {}, []
         self.asked = None                       # what the plans on this card were asked for with, see App.craft_plan()
-        self.waits = False                      # is the plan that never gives the item up being worked out?
+        self.waits = None                       # the Plans for which the one that never gives the item up is being worked out
         self.holds = False                      # has the player chosen the plan that never gives the item up? Then he gets that one after each step, too
         self.again = False                      # did the last item come as the one that is being made?
         self.going = False                      # is there a plan? Then the next item of this base type is the one it is made for, after a step
@@ -462,7 +462,7 @@ class Page:
 
     def _price(self, box):
         """What stands in a field for a price, in Exalted Orbs: '5', '1,250' or '2 div'. None when nobody can tell what is meant."""
-        said = re.fullmatch(r'\s*([\d,]*\.?\d+)\s*(ex|div|d)?[a-z]*\s*', box.get() or '0', re.I)
+        said = re.fullmatch(r'\s*([\d,]*\.?\d+)\s*(?:(ex|div|d)(?:alted|ine)?(?:\s+orbs?)?)?\s*', box.get() or '0', re.I)
         if not said or said[2] and said[2].lower() != 'ex' and not self.on.craft_div():
             return None
         return min(1e9, float(said[1].replace(',', '')) * (self.on.craft_div() if said[2] and said[2].lower() != 'ex' else 1))
@@ -498,7 +498,8 @@ class Page:
         name = next((n for n in self.on.craft_bases() if n.lower() == self.base.get().lower().strip()), '') if self.base.get().strip() else ''
         now = self.gear_.base.name if self.gear_ else ''
         self.base.selection_clear()
-        if name and (name != now or self.item is not None and not self.item.base):         # the same one again: the last picture could not be read without it
+        again = self.item is not None and not self.item.base and not (e and e.type == tk.EventType.FocusOut)            # the same one is chosen once more: the last picture could not be read without it
+        if name and (name != now or again):
             self.on.craft_base(name, self.item is not None and not (self.item.base and self.item.sure))         # then the picture says more once this is known
         elif not name and now:
             self.base.set(now)
@@ -547,7 +548,7 @@ class Page:
 
     def _all(self):
         """Everything there is on the page."""
-        return Card(self.gear_, self.going, self.item, self.lines, self.riddles, self.plans, self.tellers, self.asked, self.mine.get(), self.rarity.get(), self.exact.get(), [box.get() for box in (self.level, self.buy, self.cost)])
+        return Card(self.gear_, self.going, self.item, self.lines, self.riddles, self.plans, self.tellers, self.asked, self.holds, self.mine.get(), self.rarity.get(), self.exact.get(), [box.get() for box in (self.level, self.buy, self.cost)])
 
     def _put(self, *texts):
         """New texts for the first fields: item level, price of a finished item, price of a white base."""
@@ -565,12 +566,12 @@ class Page:
 
     def back(self, n=-1):
         """The card from before is here again. Pressed again and again, all of them come by."""
-        now = self.cards.pop(n)
+        now, self.waits = self.cards.pop(n), None
         if self.lines:
             self.cards.insert(0, self._all())
         if not self.cards:
             self.last.pack_forget()
-        self.gear_, _, self.item, self.lines, self.riddles, self.plans, self.tellers, self.asked, *_ = now
+        self.gear_, _, self.item, self.lines, self.riddles, self.plans, self.tellers, self.asked, self.holds, *_ = now
         self.going = bool(self.plans)
         self._close()
         self.mine.set(now.mine)
@@ -580,7 +581,7 @@ class Page:
         self._title()
         self._draw()
         if self.plans:
-            self.way = tk.StringVar(self.page, self.plans.best())
+            self.way = tk.StringVar(self.page, 'keep' if self.holds and 'keep' in self.tellers else self.plans.best())
             self._show()
         else:
             self._advise()
@@ -609,7 +610,7 @@ class Page:
         self._keep()
         self.cards = [c._replace(going=False) for c in self.cards]
         self.item = self.gear_ = self.plans = None
-        self.lines, self.riddles, self.going, self.again = [], [], False, False
+        self.lines, self.riddles, self.going, self.again, self.holds = [], [], False, False, False
         self._close()
         self._put('', '', '1')
         self._title()
@@ -643,6 +644,7 @@ class Page:
 
     def show_item(self, item, gear):
         """What was read: the player looks it over before anything is worked out."""
+        self.waits = None           # what was being worked out is dropped when something new comes, see Bench.text()
         if not item.base:
             self.item = item
             return self.say('ไม่พบไอเทมในภาพนี้ แคปให้เห็นกรอบไอเทมทั้งกรอบ หรือเลือกฐานเอง', 'bad')
@@ -774,7 +776,7 @@ class Page:
 
     def show_plans(self, plans, tell):
         """plans: plan.Plans; tell(plan) gives the Teller for one of them."""
-        self.plans, self.going, self.waits = plans, True, False
+        self.plans, self.going, self.waits = plans, True, None
         self.tellers = {way: tell(getattr(plans, way)) for way, _ in WAYS if getattr(plans, way)}
         self.way = tk.StringVar(self.page, 'keep' if self.holds and plans.keep else plans.best())
         best = getattr(plans, self.way.get())
@@ -784,7 +786,7 @@ class Page:
 
     def show_keep(self, plan, tell):
         """The plan that never gives the item up; None when there is none."""
-        self.plans, self.waits = self.plans._replace(keep=plan, later=False), False
+        self.plans, self.waits = self.plans._replace(keep=plan, later=False), None
         if plan:
             self.tellers['keep'] = tell(plan)
             self.way.set('keep')
@@ -795,8 +797,8 @@ class Page:
         """The plan that was chosen. The one that never gives the item up is worked out only when somebody wants to see it."""
         if self.way.get() not in self.tellers:
             self.way.set(self.seen)
-            waits, self.waits = self.waits, True
-            return waits or self.on.craft_keep()            # asked for once is enough
+            waits, self.waits = self.waits, self.plans
+            return waits is self.plans or self.on.craft_keep()          # asked for once is enough
         self.seen = self.way.get()
         self.holds = self.seen == 'keep' or self.holds and self.plans.later
         self._fill(lambda: self._plan(self.tellers[self.seen]), True)
@@ -808,8 +810,9 @@ class Page:
         if len(ways) > 1:
             f = ttk.Frame(self.out, style='Page.TFrame')
             f.pack(fill='x', padx=(0, px(4)), pady=(0, px(6)))
+            cheap = min(self.tellers, key=lambda w: (getattr(self.plans, w).cost, w != self.plans.best()))
             for n, (name, title) in enumerate(ways):
-                text = f'{title}\n' + (f'≈ {teller.money(getattr(self.plans, name).cost)}' + ('  ถูกสุด' if name == self.plans.best() else '') if name in self.tellers else 'กดเพื่อคิดแผนนี้')
+                text = f'{title}\n' + (f'≈ {teller.money(getattr(self.plans, name).cost)}' + ('  ถูกสุด' if name == cheap else '') if name in self.tellers else 'กดเพื่อคิดแผนนี้')
                 ttk.Radiobutton(f, text=text, value=name, variable=self.way, style='Page.Part.Toolbutton', command=self._show).grid(row=0, column=n, sticky='nsew', padx=(px(4) * bool(n), 0))
                 f.columnconfigure(n, weight=1, uniform='ways')
         elif self.mine.get() and self.plans.white and not self.plans.hand:
@@ -897,11 +900,14 @@ class Page:
             turn()
 
     def failed(self, text):
-        self.base.set(self.gear_.base.name if self.gear_ else '')           # what could not be had is not on the card
+        self.waits = None
+        if self.gear_:          # what could not be had is not on the card
+            self.base.set(self.gear_.base.name)
         self.say(text, 'bad')
 
     def late(self):
         """A plan has come, but something else is on the card by now."""
+        self.waits = None
         self.say('การ์ดเปลี่ยนไปแล้ว กด "วางแผน" อีกครั้ง' if self.gear_ else 'วางภาพหรือข้อความของไอเทม หรือเลือกฐานเอง')
 
     def guides(self, count, working):

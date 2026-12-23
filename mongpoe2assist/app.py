@@ -63,6 +63,7 @@ class App:
         self.workshop = jobs.Workshop(self.shelf, self.bench.names, self.news, lambda: self.book.league if self.book else '')
         self.traded = []            # when pages of the trade site were opened
         self.stepped = 0.           # when an item was copied in the game that the craft page is to plan with
+        self.sent = 0.              # when any other one was sent to that page: the game says that it is there, so it has to say when it is not
         self.brains, self.asked = None, ()          # the window of the central brain while it is open; what the last plan was asked for
         self.root = tk.Tk()
         self.root.report_callback_exception = lambda *e: self._on_error(''.join(traceback.format_exception(*e)))
@@ -201,7 +202,8 @@ class App:
 
     def craft_keep(self):
         """The plan that never gives the item up, for what was asked last."""
-        self.asked = self.window.craft.asked          # it may be a card from before
+        page = self.window.craft
+        self.asked, page.waits = page.asked, page.plans         # it may be a card from before
         self.bench.keep(*self.asked[3])
 
     def craft_stop(self):
@@ -218,6 +220,7 @@ class App:
         if what == 'busy':
             page.busy(value)
         elif what == 'item':
+            self.sent = 0.
             if not page.show_item(*value):
                 self._unstepped(page.line.cget('text'))
         elif what == 'gear':
@@ -227,6 +230,7 @@ class App:
             self._unstepped(words.cannot(*value))
         elif what == 'failed':
             page.failed(value)
+            self.stepped, self.sent = self.stepped or self.sent, 0.
             self._unstepped(value)
         elif what in ('plan', 'keep'):
             found, gear = value
@@ -410,6 +414,7 @@ class App:
             craft = it.base in self.bench.bases and not unique and (it.riddle or not rows)         # also when it only may be a unique
             if craft:
                 self.stepped = time.monotonic() if self.window.crafts(it.base) else 0.
+                self.sent = 0. if self.stepped else time.monotonic()
                 self.bench.text(text)
                 note = 'กำลังหาขั้นต่อไป…' if self.stepped else f'{it.name or it.base} อยู่ในหน้า Craft Guide แล้ว'
             elif it.base:

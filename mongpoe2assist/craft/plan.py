@@ -16,9 +16,10 @@ from .solve import NOTHING, again, from_item, from_white
 SIMPLE = 1.06                   # this much dearer may a plan be when it needs fewer different things
 RARELY = .005                   # an orb that is used less often than this for one base type is no step of the plan
 CHEAP, DEAR = 60., 1e5          # ex: at first only what costs less is looked at, and what costs more than this never is
-RARER = 3                       # so many times as much counts an item with a modifier that no orb gives
+RARER = 3, 30, 300, 3000        # so many times as much as a new base type counts an item with a modifier that no orb gives: the first number with which the item is not thrown away at once
 ORDINARY = 'normal', 'essence', 'perfect_essence', 'liquid'         # modifiers whose chances are known
 SURE = 1e-6
+BONES = 'Collarbone', 'Cranium', 'Rib', 'Jawbone'
 
 
 class Cannot(Exception):
@@ -89,7 +90,7 @@ class Plan(NamedTuple):
     @property
     def guess(self):
         """Is there a step in it whose chance is only a guess?"""
-        return any(s.act.kind == 'bone' for s in self.steps)
+        return any(s.act.kind == 'bone' for s in self.steps) or any(name.endswith(BONES) for name, *_ in self.shopping)
 
 
 class Plans(NamedTuple):
@@ -136,7 +137,7 @@ def compare(gear, level, wants, price, base_cost=1., floors=None, hand=None, exa
         white = task.white()
     except Cannot as e:
         why = e
-    if hand is None or why and why.args[0] not in ('never', 'hopeless'):
+    if hand is None or why and why.args[0] not in ('never', 'either', 'hopeless'):
         if why:
             raise why
         return Plans(white)
@@ -205,7 +206,8 @@ class _Task:
             side, n = board.where(i)
             s = board.sides[side]
             if not gives(self.gear, w, self.level) and not any(s.adds(f)[s.empty, s.after(s.empty, n, OK)] for f in (0, 35, 50)) and not (w.mod.kind == 'desecrated' and s.offers(0, s.empty)[n]):
-                raise Cannot('never', w)
+                either = next((m.by for m in self.gear.mods if m.by and m.kind != 'desecrated' and m.text == w.mod.text and sum(o.by == m.by and o.kind == m.kind for o in self.gear.mods) > 1), '')
+                raise Cannot(*('either', w, either) if either else ('never', w))
         tries = [self._solve(i) for i in self._crafted()]
         way, orbs = min(tries, key=lambda t: t[0].trouble if t[0] else float('inf'))
         if way is None:
@@ -237,10 +239,13 @@ class _Task:
             task = copy.copy(self)
             task.wants, task.aside, task.worths = [*self.wants, *there], tuple(w for w in self.aside if w not in there), {}
             task.spare = tuple(sum(w.mod.affix == side for w in task.aside) for side in SIDES)
-            if self.first:              # a new base type is no match for it, and nobody knows how much worse it is: so the item is only given up when that is far cheaper
+            plan = task.hand(hand, True)
+            for rarer in RARER if self.first and not plan and not keep else ():         # a new base type is no match for it, and nobody knows how much worse it is
                 way = self.first[0]
-                task.first = way._replace(trouble=RARER * way.trouble + CHEAP), *self.first[1:]
-            plan = task.hand(hand, True) or (None if keep else task.hand(hand))
+                task.first = way._replace(trouble=rarer * way.trouble + CHEAP), *self.first[1:]
+                plan = task.hand(hand)
+                if not plan or plan.now is not None:
+                    break
             return plan and plan._replace(only=tuple(i for i, w in enumerate(plan.wants) if w in there))
         white = self.first and self.first[0]
         if not keep and not white:
@@ -328,7 +333,12 @@ class _Task:
             other = again(others, way, self.base_cost)
         else:
             other = again(others, way, 0., NOTHING if keeps else self.first[0]._replace(cost=min(self.first[2], 1e9)), lowest)
-        n, looks = len(orbs.board.wants), [_look(orbs, i) for i in way.items]
+        stuck = (0, 0) if room is None else tuple(r - now for r, now in zip(self.room, room))          # a modifier nobody wants is locked on the item: the player sees it there, so it is counted
+
+        def look(i):
+            l = _look(orbs, i)
+            return l._replace(others=tuple(o + k for o, k in zip(l.others, stuck)))
+        n, looks = len(orbs.board.wants), [look(i) for i in way.items]
         second = {i: k for k, i in enumerate(other.items)} if other else {}
 
         # where the item usually is after so many orbs: only to put the steps into an order
@@ -368,7 +378,7 @@ class _Task:
                     leads[None] = leads.get(None, 0.) + often * lost
                 k = second.get(way.items[i])
                 row = other.leads[k] if k is not None else None
-                better[1] += often * (sum(chance * _further(before, _look(orbs, other.items[to])) for to, chance in row.items()) if row is not None
+                better[1] += often * (sum(chance * _further(before, look(other.items[to])) for to, chance in row.items()) if row is not None
                                       else sum(chance * _further(before, looks[to]) for to, chance in way.leads[i].items()))
             if seen > RARELY:
                 steps.append(Step(act, tuple(sorted(have)), tuple(sorted(lack)), tuple((i, float(h / seen)) for i, h in enumerate(hits) if h > 1e-9), tuple(float(b / seen) for b in better),

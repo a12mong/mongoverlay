@@ -329,7 +329,7 @@ class Orbs:
                 locks = name in LOCKING
                 if kind == 'essence' or kind == 'liquid' and i != self.crafted or locks and i not in self.locks:
                     continue
-                for side in (None, 0, 1) if kind == 'perfect' else (None,):         # the omens do nothing for liquid emotions
+                for side in (None, 0, 1) if kind == 'perfect' and 'Essence' in name else (None,):         # the omens speak of essences: nothing says that they do anything for alloys and liquid emotions
                     act = self._act('perfect', name, *_omen('perfect', side), want=i, side=side, locks=locks)
                     if act:
                         free, full = (~self.have[i] & (self._there(k) > 0) & (self._taken(stuck, k) < 1e-12) for k in (side, own))

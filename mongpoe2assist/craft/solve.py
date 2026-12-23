@@ -20,6 +20,7 @@ ENOUGH = 3e-4                   # when a round makes it cheaper by less than thi
 EFFORT, FETCH = .5, 1.5         # ex: the trouble of using an orb once, and of getting a new base type. It keeps plans from asking for hundreds of tries to save a little, and is part of no cost that is shown
 DEAR = 1e5, 1e7, HOPELESS       # ex: what giving up an item costs when it is not to be given up; the later ones only when that was not enough
 SETTLED, LONG = 1e-4, 150       # then the present choices are followed until no item changes its worth by more than this share, but for no more steps than that
+MANY = 700                      # conditions from which on the equations are solved step by step instead of all at once
 PATIENCE = 2                    # rounds without a better way before the search ends
 DONE, GIVE_UP = -2, -1
 TROUBLE, MONEY, GONE, CLICKS = range(4)
@@ -111,20 +112,56 @@ def follow(orbs, picks, start, first=None):
     return items, acts, leads
 
 
-def _equations(leads):
+def _solved(leads, right, back=False):
+    """x = right + P x, where P holds the chances of `leads`; back: with P turned round.
+
+    Choices that go round in a circle for ever, as they may before the values are right, have no answer: then it is as if each step ended it once in a billion times, which is dear enough never to be chosen in the end."""
+    if len(leads) > MANY and any(leads):
+        at, to, share = (np.array(c) for c in zip(*((i, j, chance) for i, row in enumerate(leads) for j, chance in row.items())))
+        at, to = (to, at) if back else (at, to)
+        out = [_steps(lambda x: x - np.bincount(at, share * x[to], len(leads)), b) for b in (right.T if right.ndim > 1 else right[None])]
+        if all(x is not None for x in out):
+            return np.array(out).T if right.ndim > 1 else out[0]
     left = np.eye(len(leads))
     for i, row in enumerate(leads):
-        for to, chance in row.items():
-            left[i, to] -= chance
-    return left
-
-
-def _solved(left, right):
-    """What these equations say. Choices that go round in a circle for ever, as they may before the values are right, have no answer: then it is as if each step ended it once in a billion times, which is dear enough never to be chosen in the end."""
+        for j, chance in row.items():
+            left[(j, i) if back else (i, j)] -= chance
     try:
         return np.linalg.solve(left, right)
     except np.linalg.LinAlgError:
         return np.linalg.solve(left + 1e-9 * np.eye(len(left)), right)
+
+
+def _steps(times, right, most=300, rounds=20):
+    """x with times(x) = right, found step by step (GMRES), or None. From each condition an item can only come to a few others: the whole table would be hundreds of MB large and nearly empty."""
+    x, size = np.zeros(len(right)), np.linalg.norm(right)
+    for _ in range(rounds):
+        rest = right - times(x)
+        far = np.linalg.norm(rest)
+        if far <= 1e-11 * size:
+            return x
+        ways, table, turns, goal = np.zeros((most + 1, len(right))), np.zeros((most + 1, most)), np.zeros((most, 2)), np.zeros(most + 1)
+        ways[0], goal[0] = rest / far, far
+        for k in range(most):
+            w = times(ways[k])
+            for _ in 'ab':
+                h = ways[:k + 1] @ w
+                w = w - h @ ways[:k + 1]
+                table[:k + 1, k] += h
+            table[k + 1, k] = long = np.linalg.norm(w)
+            if long > 1e-14:
+                ways[k + 1] = w / long
+            for i, (c, s) in enumerate(turns[:k]):
+                table[i, k], table[i + 1, k] = c * table[i, k] + s * table[i + 1, k], c * table[i + 1, k] - s * table[i, k]
+            both = np.hypot(table[k, k], table[k + 1, k])
+            if not both:
+                return None
+            c, s = turns[k] = table[k, k] / both, table[k + 1, k] / both
+            table[k, k], table[k + 1, k], goal[k], goal[k + 1] = both, 0., c * goal[k], -s * goal[k]
+            if abs(goal[k + 1]) <= 1e-12 * size:
+                break
+        x = x + np.linalg.solve(table[:k + 1, :k + 1], goal[:k + 1]) @ ways[:k + 1]
+    return None
 
 
 def judge(acts, leads):
@@ -136,14 +173,15 @@ def judge(acts, leads):
         elif act is not True:
             lost = 1 - sum(row.values())
             right[i] = act.cost + EFFORT, act.cost, lost if lost > 1e-9 else 0, 1
-    return _solved(_equations(leads), right)
+    return _solved(leads, right)
 
 
 def _way(picks, acts, leads, items, x, base_cost, white=None):
     """The Way for these choices. white: the Way from a white base that follows when the item is given up; None: this is that way itself."""
     gone = min(1., float(x[0, GONE]))
-    money, left = np.array([a.cost if a not in (None, True) else 0. for a in acts]), _equations(leads)
-    visits = _solved(left.T, np.eye(len(acts))[0])
+    money, first = np.array([a.cost if a not in (None, True) else 0. for a in acts]), np.zeros(len(acts))
+    first[0] = 1
+    visits = _solved(leads, first, True)
     if white is None:
         cost, trouble, bases, clicks = ((base_cost + x[0, MONEY]) / (1 - gone), (base_cost + FETCH + x[0, TROUBLE]) / (1 - gone), 1 / (1 - gone), x[0, CLICKS] / (1 - gone))
         mean, share = cost, 1 / (1 - gone)
@@ -152,7 +190,7 @@ def _way(picks, acts, leads, items, x, base_cost, white=None):
         mean, share = white.cost, 1.
     # the average of the squared cost, by the same equations
     lost = np.array([1. if a is None else 0. if a is True else max(0., 1 - sum(row.values())) for a, row in zip(acts, leads)])
-    whole = _solved(left, money + lost * mean)
+    whole = _solved(leads, money + lost * mean)
     square = float(visits @ (money * (2 * whole - money)))
     if white is None:
         square = (base_cost ** 2 + 2 * base_cost * (cost - base_cost) + square) / (1 - gone)

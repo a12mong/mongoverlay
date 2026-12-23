@@ -48,10 +48,12 @@ class Bench:
 
     def picture(self, img, language='auto'):
         """Read an item from a picture. language: of the game, as in the settings."""
+        self.newest += 1
         self._put(self._read, img, language)
 
     def text(self, text):
         """Read an item from the text the game copies."""
+        self.newest += 1            # plans for what was there before are of no use any more
         self._put(self._parse, text)
 
     def base(self, name, thai=False, again=False):
@@ -125,9 +127,11 @@ class Bench:
             return
         self._say('busy', PLANNING)
         try:
-            self._say('plan', (plan.compare(gear, level, wants, price, base_cost, self._floors(), hand, exact, False), gear))
+            what, value = 'plan', (plan.compare(gear, level, wants, price, base_cost, self._floors(), hand, exact, False), gear)
         except plan.Cannot as e:
-            self._say('cannot', (e, thai))
+            what, value = 'cannot', (e, thai)
+        if number == self.newest:
+            self._say(what, value)
 
     def _keep(self, number, gear, level, wants, price, base_cost, thai, hand, exact):
         if number == self.newest:

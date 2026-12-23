@@ -1,5 +1,6 @@
 """The arithmetic of a plan, against an item that is played modifier by modifier, and the words it is put into."""
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -47,7 +48,7 @@ class Odds(unittest.TestCase):
     def test_one_by_one_and_all_at_once(self):
         """What an orb does is written down twice: for all items at once, and for one. Both have to say the same, for every orb and every item."""
         rng, seen = np.random.default_rng(1), set()
-        for room, *wants in ((3, 3), (LIFE, 60), (FIRE, 60), (EVERY, 72)), ((3, 3), (LIFE, 40), (MANA, 60), (DARK, 65)), ((1, 5), (LIFE, 40), (COLD, 60), (DARK, 65)):
+        for room, *wants in ((3, 3), (LIFE, 60), (FIRE, 60), (EVERY, 72)), ((3, 3), (LIFE, 40), (MANA, 60), (DARK, 65)), ((1, 5), (LIFE, 40), (COLD, 60), (DARK, 65)), ((5, 1), (LIFE, 40), (MANA, 60), (COLD, 60)):
             o = self.orbs(*wants, room=room)
             worth, lost = rng.random(o.ok.shape) * 100, 7.
             for act, where, back in o.rare:
@@ -261,11 +262,29 @@ class Plans(unittest.TestCase):
                 after[MAGIC] = solve._early(orbs, MAGIC, after, 1e5)[0]
             self.assertLess(solve.from_item(orbs, item).trouble, 1.002 * after[MAGIC][item[1:]] + .1)
 
+    def test_step_by_step_and_all_at_once(self):
+        """Large plans have thousands of conditions. Their equations are solved without the whole table, and have to say the same."""
+        rng = np.random.default_rng(4)
+        leads = [{int(j): float(x) for j, x in zip(rng.choice(900, 8, replace=False), rng.dirichlet(np.ones(9))[:8])} for _ in range(900)]
+        right = rng.random((900, 3))
+        for back in False, True:
+            quick = solve._solved(leads, right, back)
+            with mock.patch.object(solve, 'MANY', 1e9):
+                slow = solve._solved(leads, right, back)
+            self.assertLess(np.abs(quick / slow - 1).max(), 1e-8)
+        with mock.patch.object(solve, 'MANY', 5):
+            few, all_ = self.make((LIFE, 60), (FIRE, 60)), None
+        all_ = self.make((LIFE, 60), (FIRE, 60))
+        self.assertAlmostEqual(few.cost, all_.cost, 6)
+        self.assertAlmostEqual(few.spread, all_.spread, 5)
+
     def test_a_circle_without_an_end(self):
         """Early choices may lead from one item to another and back. That is no error, only very dear."""
         act = Act('annul', ('Orb of Annulment',), 2.)
         x = solve.judge([act, act, True], [{1: 1.}, {0: 1.}, {}])
         self.assertGreater(x[0, solve.TROUBLE], 1e8)
+        with mock.patch.object(solve, 'MANY', 1):
+            self.assertGreater(solve.judge([act, act, True], [{1: 1.}, {0: 1.}, {}])[0, solve.TROUBLE], 1e8)
         self.assertAlmostEqual(solve.judge([act, act, True], [{1: 1.}, {0: .5, 2: .5}, {}])[0, solve.MONEY], 8)
 
     def test_an_item_that_is_done(self):
@@ -281,7 +300,8 @@ class Plans(unittest.TestCase):
         self.assertIsNone(p.keep)
         self.assertEqual(p.best(), 'white')
         _, p = self.three((LIFE, 60), (FIRE, 60), has=((COLD, 20, 'fractured'), (LIFE, 60)))
-        self.assertTrue(all(c.look.others[1] + sum(i in c.look.have + c.look.low for i, w in enumerate(p.keep.wants) if w.mod.affix == 'suffix') <= 2 for c in p.keep.cases))
+        self.assertTrue(all(c.look.others[1] + sum(i in c.look.have + c.look.low for i, w in enumerate(p.keep.wants) if w.mod.affix == 'suffix') <= 3 for c in p.keep.cases))
+        self.assertEqual(p.keep.start.others, (0, 1))          # it is counted: the player sees it on the item
         self.assertNotIn('fracture', [s.act.kind for s in p.keep.steps])
         _, p = self.three((LIFE, 60), (FIRE, 60), has=((COLD, 20, 'fractured'), (LIFE, 60)), exact=True)            # nothing else was to be on it
         self.assertEqual((p.hand, p.keep, p.best()), (None, None, 'white'))
@@ -309,6 +329,9 @@ class Plans(unittest.TestCase):
         self.assertEqual((p.best(), [w.mod.text for i, w in enumerate(p.hand.wants) if i in p.hand.start.have]), ('hand', [LIFE, DARK]))
         self.assertEqual((p.hand.start.others, p.hand.only), ((0, 0), (2,)))
         self.assertTrue(p.hand.now and 0 < p.hand.luck < 1)
+        _, junk = self.three(*wants, has=((LIFE, 75), (DARK, 65, 'desecrated'), (COLD, 20), (ALL, 40)), prices={**PRICES, 'Greater Exalted Orb': 400, 'Exalted Orb': 200, 'Omen of Dextral Erasure': 900, 'Chaos Orb': 200, 'Orb of Annulment': 500})
+        self.assertIsNotNone(junk.hand.now)             # dear as it is: a cheap base type without it is no answer
+        self.assertNotIn('ถูกกว่า', words.Teller(junk.hand, self.gear, money).next())
         self.assertIn('มีโอกาสเสียมันไป', ''.join(t for t, *_ in words.Teller(p.hand, self.gear, money).summary()))
         _, p = self.three((LIFE, 60), (MANA, 40), (DARK, 65), has=((LIFE, 75), (DARK, 65, 'desecrated')))          # here the other side can be worked on without any danger for it
         self.assertEqual((p.best(), p.hand.luck), ('hand', 1))
@@ -325,6 +348,18 @@ class Plans(unittest.TestCase):
             self.assertEqual((p.hand.start.low, p.hand.start.dark, p.hand.start.others), ((2,), 'suffix', (0, len(others))))
             cost, error = self.played(p.hand, 250, white=p.white, hand=hand)
             self.assertLess(abs(cost - p.hand.cost), 4 * error)
+
+    def test_what_comes_on_either_side(self):
+        """Such an essence gives one of two modifiers, and nobody can choose."""
+        both = [mod('perfect_essence', side, f'Mark {side}', 'Bears the Mark', [(60, 0, 0, 'Bears the Mark')], 'Essence of Chance') for side in ('prefix', 'suffix')]
+        g = self.gear._replace(mods=(*self.gear.mods, *both))
+        with self.assertRaises(plan.Cannot) as e:
+            plan.make(g, 80, [Want(both[0], 60)], {**PRICES, 'Essence of Chance': 1}.get)
+        self.assertEqual((e.exception.args[0], e.exception.args[2]), ('either', 'Essence of Chance'))
+        self.assertIn('สุ่มว่าจะให้เป็น prefix หรือ suffix', words.cannot(e.exception))
+        p = plan.make(g, 80, [Want(find(g, LIFE), 60)], PRICES.get)
+        self.assertNotIn('[prefix]', ''.join(t for t, *_ in words.Teller(p, g, money).steps()))
+        self.assertEqual(words.Teller(p._replace(wants=(Want(both[1], 60),)), g, money).want(0), 'Bears the Mark [suffix]')
 
     def test_one_desecrated_modifier(self):
         g = self.gear._replace(mods=(*self.gear.mods, mod('desecrated', 'prefix', 'Gloom', '(5-8)% increased Gloom', [(65, 0, 0, '(5-8)% increased Gloom')])))

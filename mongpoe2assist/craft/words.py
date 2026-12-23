@@ -37,6 +37,7 @@ def cannot(e, thai=False):
             'level': f'{name} tier นี้ต้องใช้ item level {about and getattr(about[0], "level", 0)} ขึ้นไป เพิ่ม item level หรือเลือก tier ที่ต่ำลง',
             'group': f'{name} กับ "{about[1].mod.name(thai) if len(about) > 1 and hasattr(about[1], "mod") else ""}" อยู่กลุ่มเดียวกัน ออกพร้อมกันบนไอเทมชิ้นเดียวไม่ได้',
             'room': f'ฐานนี้มี {about and about[0]} ได้ไม่เกิน {about[1] if len(about) > 1 else ""} อย่าง เลือกไว้มากเกินไป',
+            'either': f'{name} มาจาก {about[1] if len(about) > 1 else ""} ซึ่งสุ่มว่าจะให้เป็น prefix หรือ suffix จึงยังวางแผนให้ไม่ได้',
             'never': f'{name} ไม่มี orb หรือ essence ไหนให้ได้บนฐานนี้ที่ item level นี้',
             'aside': 'mod ที่เลือกไว้มาจากการ corrupt หรือกลไกพิเศษเท่านั้น ยังไม่มีข้อมูลโอกาสพอจะวางแผนให้ได้',
             'dark': f'{name} กับ "{about[1].mod.name(thai) if len(about) > 1 and hasattr(about[1], "mod") else ""}" มาจาก {"Bloodmark" if name and about[0].mod.kind == "bloodmark" else "Desecration"} ทั้งคู่ ไอเทมหนึ่งชิ้นมี mod แบบนี้ได้อย่างเดียว',
@@ -50,9 +51,14 @@ class Teller:
         self.plan, self.gear, self.money, self.thai, self.buy = plan, gear, money, thai, buy
         self.guides = [g for _, g in brain.related(shelf, gear.base, [w.mod for w in (*plan.wants, *plan.aside)])]
         self.number = {s.act: n for n, s in enumerate(plan.steps, 1)}
+        sides = {}
+        for m in gear.mods:
+            sides.setdefault(m.text, set()).add(m.affix)
+        self.twins = {t for t, some in sides.items() if {'prefix', 'suffix'} <= some}           # such as the rarity of items: the same words on both sides
 
     def want(self, i):
-        return least(self.plan.wants[i], self.thai)
+        w = self.plan.wants[i]
+        return least(w, self.thai) + (f' [{w.mod.affix}]' if w.mod.text in self.twins else '')
 
     def wants(self, some):
         return ', '.join(self.want(i) for i in some)
@@ -133,7 +139,7 @@ class Teller:
         """What to do now with the item in hand, in one line for the overlay."""
         p = self.plan
         if p.start is None or p.now is None:
-            return 'ทิ้งชิ้นนี้ เริ่มจากฐานขาวถูกกว่า'
+            return f'ยังไม่พบทางทำต่อที่ไม่เสี่ยงเสีย {self.wants(p.only)}' if p.only else 'ทิ้งชิ้นนี้ เริ่มจากฐานขาวถูกกว่า'
         if p.now is True:
             return 'ครบตามที่ต้องการแล้ว'
         step = next((s for s in p.steps if s.act == p.now), None)
@@ -160,6 +166,8 @@ class Teller:
         when = [f'มี {self.wants(s.have)} แล้ว'] * bool(s.have) + [f'ยังไม่มี {self.wants(s.lack)}'] * bool(s.lack and a.kind not in ('transmute', 'alchemy'))
         if when:
             out.append((f'ใช้เมื่อ {" และ ".join(when)}\n', 'plain'))
+        if a.kind == 'bone':
+            out.append(('ถ้าไม่มีอย่างที่ต้องการ เลือกอันที่ไม่เกี่ยวกับ mod ที่ต้องการ อย่าเลือก tier ต่ำของมัน เพราะจะขวางอันที่ดีกว่า\n', 'plain'))
         if a.kind == 'whittle':
             out.append(('ก่อนใช้ กด Ctrl+C ที่ไอเทมในเกม โปรแกรมจะดูว่า mod ไหน level ต่ำที่สุด ถ้าเป็นอย่างที่ต้องการ จะบอกขั้นอื่นแทน\n', 'warn'))
         if a.kind == 'fracture':
@@ -178,7 +186,7 @@ class Teller:
 
     def last(self):
         """[(name, words)] of the modifiers no orb gives: they come at the end, and nobody knows how."""
-        return [(w.mod.name(self.thai), f'mod นี้มาจาก {w.mod.by or {"desecrated": "Desecration ที่ Well of Souls", "corrupted": "Vaal Orb"}.get(w.mod.kind, "กลไกพิเศษของลีก")} เท่านั้น แผนเผื่อช่องไว้ให้แล้ว แต่ยังไม่มีข้อมูลโอกาส จึงไม่รวมในต้นทุน')
+        return [(w.mod.name(self.thai), f'mod นี้มาจาก {"Desecration ที่ Well of Souls" + (f" ({w.mod.by})" if w.mod.by else "") if w.mod.kind == "desecrated" else w.mod.by or ("Vaal Orb" if w.mod.kind == "corrupted" else "กลไกพิเศษของลีก")} เท่านั้น แผนเผื่อช่องไว้ให้แล้ว แต่ยังไม่มีข้อมูลโอกาส จึงไม่รวมในต้นทุน')
                 for w in self.plan.aside]
 
     def steps(self):
@@ -218,6 +226,8 @@ class Teller:
             total = sum(c.share for c in lost)
             out.append(('ทิ้งไอเทมแล้วเริ่มใหม่ทันทีเมื่อเป็นแบบนี้ เติมต่อแพงกว่าซื้อฐานใหม่\n', 'plain'))
             out += [(f'• {self.look(c.look)} ({percent(c.share / total)} ของครั้งที่ทิ้ง)\n', 'plain') for c in lost[:AGAIN]]
+            if len(lost) > AGAIN:
+                out.append((f'และอีก {len(lost) - AGAIN} แบบ แบบไหนไม่มีในตาราง "ถ้าไอเทมเป็นแบบนี้ ให้ทำสิ่งนี้" ให้ทิ้งเช่นกัน\n', 'plain'))
         else:
             out.append(('แผนนี้ไม่ต้องทิ้งไอเทมระหว่างทาง\n', 'plain'))
         if not p.keeps:
