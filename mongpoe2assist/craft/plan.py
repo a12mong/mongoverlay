@@ -16,7 +16,8 @@ from .solve import NOTHING, again, from_item, from_white
 SIMPLE = 1.06                   # this much dearer may a plan be when it needs fewer different things
 RARELY = .005                   # an orb that is used less often than this for one base type is no step of the plan
 CHEAP, DEAR = 60., 1e5          # ex: at first only what costs less is looked at, and what costs more than this never is
-RARER = 3, 30, 300, 3000        # so many times as much as a new base type counts an item with a modifier that no orb gives: the first number with which the item is not thrown away at once
+RARER = 3, 30, 300, 3000        # so many times as much as a new base type counts an item with a modifier that no orb gives: the first number with which the item is FAIR
+FAIR = .3                       # finished with it this often; else the last one
 ORDINARY = 'normal', 'essence', 'perfect_essence', 'liquid'         # modifiers whose chances are known
 SURE = 1e-6
 BONES = 'Collarbone', 'Cranium', 'Rib', 'Jawbone'
@@ -78,7 +79,13 @@ class Plan(NamedTuple):
     start: Look = None          # the item the player has; None: a white base type
     keeps: bool = False         # the item is never given up
     now: object = None          # what to do first: an Act, None: give the item up, True: it is done
+    hope: float = 0.            # the chance that this first use brings the item further
     only: tuple = ()            # numbers of the wanted modifiers that this item has and no orb could give back
+
+    @property
+    def risky(self):
+        """May it end with an item that is not what was wanted, because a modifier is gone that no orb gives back?"""
+        return bool(self.only) and self.luck < 1 - SURE
 
     def budget(self, share):
         """Enough for this share of all tries, about."""
@@ -102,9 +109,9 @@ class Plans(NamedTuple):
     later: bool = False         # nobody has looked for the third one yet: see keep()
 
     def best(self):
-        """'white' or 'hand': the cheaper one, or the one that leaves less open: the item in hand may have a wanted modifier that no orb gives."""
+        """'hand' as long as that plan goes on with the item: whether that is better than a new base type has been weighed there, with the trouble of it. A second look at the money alone would throw away what the plan itself goes on with."""
         w, h = self.white, self.hand
-        return 'hand' if h and (not w or h.now is not None and (len(h.aside), h.cost) < (len(w.aside), w.cost)) else 'white' if w else 'keep'
+        return 'hand' if h and (not w or h.only or h.now is not None) else 'white' if w else 'keep'
 
 
 def check(gear, level, wants):
@@ -244,7 +251,7 @@ class _Task:
                 way = self.first[0]
                 task.first = way._replace(trouble=rarer * way.trouble + CHEAP), *self.first[1:]
                 plan = task.hand(hand)
-                if not plan or plan.now is not None:
+                if not plan or plan.luck >= FAIR:
                     break
             return plan and plan._replace(only=tuple(i for i, w in enumerate(plan.wants) if w in there))
         white = self.first and self.first[0]
@@ -254,7 +261,7 @@ class _Task:
         if item is None:
             return None
         best = None
-        for crafted in self._crafted():
+        for crafted in [None] if any(mark == 'crafted' for *_, mark in hand.mods) else self._crafted():           # an item has only one crafted modifier
             limit = DEAR if keep else white.trouble
             way = None
             for only in (None, 'few'):
@@ -394,7 +401,7 @@ class _Task:
                 shopping[name] = shopping.get(name, 0) + times
         return Plan(self.gear.base.name, self.level, tuple(orbs.board.wants), self.aside, tuple(steps), tuple(sorted((Case(*k, share) for k, share in cases.items()), key=lambda c: -c.share)), way.cost,
                     (way.cost, other.cost if other else float('inf')), way.spread, way.luck, way.bases, self.base_cost, tuple(sorted(((name, times, self.price(name)) for name, times in shopping.items()), key=lambda x: -x[1] * x[2])),
-                    tuple(sorted(orbs.lost)), way.clicks, looks[0] if item else None, keeps, way.acts[0])
+                    tuple(sorted(orbs.lost)), way.clicks, looks[0] if item else None, keeps, way.acts[0], sum(chance * _further(looks[0], looks[to]) for to, chance in way.leads[0].items()))
 
 
 def _good(want, mod, level):

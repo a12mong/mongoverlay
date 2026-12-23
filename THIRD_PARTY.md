@@ -7,7 +7,7 @@ to the player's computer when the program runs.
 | What | Where | Licence |
 |---|---|---|
 | [priceoverlay](https://github.com/drydream/priceoverlay) by drydream | the comparison of pictures in `mongpoe2assist/overlay/ritual.py` is based on it, and so are `cells` in `core/icons.py` and `save` in `core/paths.py` | MIT, below |
-| [Affixsmith](https://github.com/ThirstyFishX/affixsmith) by ThirstyFishX and the Affixsmith contributors | rewritten in Python and changed, with Thai texts: what follows a press of the game's copy key (`overlay/engine.py`), what the lines of a copied item mean (`craft/item.py`), the rules for Whittling, bones and starting with an item in hand (`craft/orbs.py`, `craft/solve.py`), addresses of the trade site (`craft/trade.py`, `tools/make_stats.py`), most of the table of wanted modifiers (`craft/worth.py`), the colours of the windows (`ui/style.py`), and the tests that look the rules up in the source (`tests/test_rules.py`). Nothing of its data files, which are CC BY-NC-SA, is part of this program | MIT, below |
+| [Affixsmith](https://github.com/ThirstyFishX/affixsmith) by ThirstyFishX and the Affixsmith contributors | rewritten in Python and changed, with Thai texts: what follows a press of the game's copy key (`overlay/engine.py`), how alike a digit is whatever its brightness, with the dark outline as a part of it (`overlay/digits.py`), how cells of a stash are found by the colour of their ground and which prices a click takes away (`overlay/stash.py`), what the lines of a copied item mean (`craft/item.py`), the rules for Whittling, bones and starting with an item in hand (`craft/orbs.py`, `craft/solve.py`), addresses of the trade site (`craft/trade.py`, `tools/make_stats.py`), most of the table of wanted modifiers (`craft/worth.py`), the colours of the windows (`ui/style.py`), and the tests that look the rules up in the source (`tests/test_rules.py`). Nothing of its data files, which are CC BY-NC-SA, is part of this program, and none of its pictures or shapes of digits: those here are drawings of our own | MIT, below; parts of its stash reader come from portlek, MIT, below |
 | [Path of Building for PoE2](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2), by way of Affixsmith | how the number of a line on the trade site is calculated (`number` in `craft/trade.py`), and the extra stat of Time-Lost jewels | MIT, below |
 | [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2), by way of Affixsmith | the list of the numbers the trade site has, used to make and check `mongpoe2assist/assets/stats.json` | MIT, below |
 | [Sidekick](https://github.com/Sidekick-Poe/Sidekick), by way of Affixsmith | that the filter for the radius of a Time-Lost jewel needs a choice (medium 1, large 2) | MIT, below |
@@ -67,12 +67,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Affixsmith, Path of Building, Exiled Exchange 2, Sidekick
+## Affixsmith, portlek, Path of Building, Exiled Exchange 2, Sidekick
 
-All four are under the MIT License, whose text stands above under priceoverlay, with these copyright lines:
+All five are under the MIT License, whose text stands above under priceoverlay, with these copyright lines:
 
 ```
 Copyright (c) 2026 ThirstyFishX and the Affixsmith contributors
+Copyright (c) 2026 portlek (parts of the stash reader of Affixsmith)
 Copyright (c) 2016 David Gowor (Path of Building)
 Copyright (c) 2020 Alexander Drozdov (Exiled Exchange 2)
 Copyright (c) 2020 Dominique Alexandre (Sidekick)

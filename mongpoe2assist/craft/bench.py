@@ -48,12 +48,10 @@ class Bench:
 
     def picture(self, img, language='auto'):
         """Read an item from a picture. language: of the game, as in the settings."""
-        self.newest += 1
         self._put(self._read, img, language)
 
     def text(self, text):
         """Read an item from the text the game copies."""
-        self.newest += 1            # plans for what was there before are of no use any more
         self._put(self._parse, text)
 
     def base(self, name, thai=False, again=False):

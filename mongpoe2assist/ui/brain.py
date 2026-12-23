@@ -154,10 +154,10 @@ class Brain:
     def _right(self, page):
         f = ttk.Frame(page)
         f.pack(fill='x')
+        ttk.Button(f, text='แนวทางใหม่', command=lambda: self.open('')).pack(side='right')          # before the name: a long one gives way
         self.name = ttk.Label(f, text='', style='Head.TLabel')
-        self.name.pack(side='left')
-        ttk.Button(f, text='แนวทางใหม่', command=lambda: self.open('')).pack(side='right')
-        f = ttk.Frame(page)
+        self.name.pack(side='left', fill='x', expand=True)
+        self.facts = f = ttk.Frame(page)
         f.pack(fill='x', pady=4)
         ttk.Label(f, text='ความเชื่อมั่น').pack(side='left')
         self.trust = Pick(f, state='readonly', values=list(guides.TRUST.values()), width=14)
@@ -165,8 +165,7 @@ class Brain:
         self.trust.pack(side='left', padx=6)
         self.origin = ttk.Button(f, text='เปิดที่มา', command=self._origin)
         self.origin.pack(side='left')
-        self.times = ttk.Frame(f)
-        self.times.pack(side='left', padx=6)
+        self.times = ttk.Frame(page)            # buttons for places in the clip, as long as there are any
         low = ttk.Frame(page)
         low.pack(side='bottom', fill='x', pady=(6, 0))
         self.save = ttk.Button(low, text='บันทึก', style='Gold.TButton', command=self.keep)
@@ -175,8 +174,8 @@ class Brain:
         self.undo.pack(side='left', padx=6)
         self.gone = ttk.Button(low, text='ลบแนวทางนี้', style='Bad.TButton', command=self._remove)
         self.gone.pack(side='right')
-        self.state = ttk.Label(low, text='', style='Note.TLabel')
-        self.state.pack(side='left', padx=8)
+        self.state = ttk.Label(page, text='', style='Note.TLabel')
+        self.state.pack(side='bottom', fill='x', pady=(4, 0))            # a row of its own: beside the buttons there is no room for it in a small window
         self.doubts = wrap(ttk.Label(page, text='', style='Warn.TLabel', justify='left'), round(560 * self.big))
         self.doubts.pack(side='bottom', fill='x', pady=(4, 0))
         self.paper = Prose(page, edit=True, width=40, height=10)
@@ -421,6 +420,7 @@ class Brain:
         self.gone.state(['!disabled' if self.file else 'disabled'])
         for w in self.times.winfo_children():
             w.destroy()
+        self.times.pack_forget()
         if not there:
             self.name.configure(text='เลือกแนวทางจากรายการ หรือกด "แนวทางใหม่"')
             self.trust.set('')
@@ -432,8 +432,11 @@ class Brain:
         self.name.configure(text=(g.title if self.file else 'แนวทางใหม่')[:60])
         self.trust.set(guides.TRUST[g.trust])
         self.origin.state(['!disabled' if g.source else 'disabled'])
-        for at in list(dict.fromkeys(s.at for s in g.steps if s.at and g.clip))[:6]:
-            ttk.Button(self.times, text=at, width=len(at) + 1, command=lambda at=at: self.on.link(g.link(at))).pack(side='left', padx=1)
+        times = list(dict.fromkeys(s.at for s in g.steps if s.at and g.clip))[:6]
+        for at in times:
+            ttk.Button(self.times, text=at, width=len(at), style='Small.TButton', command=lambda at=at: self.on.link(g.link(at))).pack(side='left', padx=(0, 2))
+        if times:
+            self.times.pack(fill='x', pady=(0, 4), after=self.facts)
         wrong = self.check(g) if self.file or g.steps and g.steps[0].do else []
         self.doubts.configure(text='\n'.join('• ' + d for d in wrong[:5]) + (f'\n…และอีก {len(wrong) - 5} อย่าง' if len(wrong) > 5 else ''))
         self.state.configure(text='ยังไม่ได้บันทึก' if self.unsaved else f'{len(g.steps)} ขั้นตอน')

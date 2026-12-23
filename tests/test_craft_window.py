@@ -1,5 +1,6 @@
 """The page for crafting and the window of the central brain, without showing them, and what the program does between them and the threads."""
 import base64
+import gc
 import gzip
 import json
 import pathlib
@@ -84,6 +85,8 @@ class Whole(unittest.TestCase):
             self.app.brains.top.destroy()
         self.app.root.destroy()
         view.Overlay.over, screen.game = self.old
+        self.app = self.page = self.win = None
+        gc.collect()            # here and now: the thread that works out plans must not be the one that throws the parts of a window away, for it would wait a second for each
 
     def until(self, true, most=30):
         """Hands the news of the threads to the window until something is the case."""
@@ -166,7 +169,12 @@ class Crafting(Whole):
         self.page._take(mana.mod, 75)
         self.assertEqual([(w.mod.text, w.level) for w in self.page.wants()], [('+# to maximum Mana', 75), ('+#% to Fire Resistance', 75)])
         self.page._drop(self.page.lines[0])
-        self.assertEqual([l.mod.text for l in self.page.lines], ['+#% to Fire Resistance'])
+        self.assertEqual([w.mod.text for w in self.page.wants()], ['+#% to Fire Resistance'])
+        self.assertNotIn('maximum', ' '.join(words(self.page.rows)))
+        self.page.mine.set(True)                        # the item has it all the same, and the plan has to know that
+        self.page._draw()
+        self.assertEqual([m.text for m, *_ in self.page.hand().mods], ['+# to maximum Life', '+#% to Fire Resistance'])
+        self.assertIn('maximum Life', ' '.join(words(self.page.rows)))
 
     def test_choosing_a_modifier(self):
         """The list knows what can come to this side, how likely it is, and what cannot be together."""
@@ -296,6 +304,18 @@ class Crafting(Whole):
             told.clear()
             self.planned()                          # asked for in our own window: nothing over the game
             self.assertEqual(told, [])
+            self.page.clear()
+            self.have(LIFE, MANA)                   # the price of another one is asked for while the plan is worked out
+            self.page.mine.set(True)
+            self.page._drop(self.line('Mana'))
+            self.page._go()
+            self.app._on_copied(copy.replace('Sapphire', 'Ruby'))
+            self.until(lambda: self.page.gear_.base.name == 'Ruby Ring')
+            self.assertEqual([c.going for c in self.page.cards if c.gear.base.name == 'Sapphire Ring'][-1:], [True])
+            self.app._on_copied(copy)
+            self.assertEqual(told[-1], 'กำลังหาขั้นต่อไป…')
+            self.until(lambda: told[-1] != 'กำลังหาขั้นต่อไป…')
+            self.assertEqual((told[-1], [w.mod.text for w in self.page.wants()]), ('ครบตามที่ต้องการแล้ว', ['+# to maximum Life']))
 
     def test_a_plan_from_a_white_base_goes_on_with_the_item(self):
         """The player has made a plan for an item like one that was seen. The next one of this base type is the one that is being made."""
@@ -356,6 +376,81 @@ class Crafting(Whole):
         self.until(lambda: self.said == 'after it')
         self.assertEqual((self.page.plans, self.page.going, self.page.gear_), (None, False, None))
 
+    def test_a_card_that_was_changed_after_the_plan(self):
+        """The plan stays to be read, but it is for something else now: that is said until the two agree again."""
+        self.have(LIFE, FIRE)
+        self.planned()
+        line = self.line('Life')
+        for change, back in ((lambda: setattr(line, 'need', False), lambda: setattr(line, 'need', True)), (lambda: self.page._put('60'), lambda: self.page._put('82')),
+                             (lambda: self.page.mine.set(True), lambda: self.page.mine.set(False)), (lambda: self.page.exact.set(True), lambda: self.page.exact.set(False))):
+            change()
+            self.page._draw()
+            self.assertEqual(self.said, craft_page.OLD_NOTE)
+            self.assertTrue(self.page.plans)
+            back()
+            self.page._draw()
+            self.assertNotEqual(self.said, craft_page.OLD_NOTE)
+        self.page._go()
+        line.need = False
+        self.page._draw()
+        self.until(lambda: self.said == craft_page.OLD_NOTE)         # while it was worked out
+        self.have(MANA, base='Ruby Ring')
+        self.assertNotIn(craft_page.OLD_NOTE, self.said)
+        self.page.back()
+        self.assertEqual(self.said, craft_page.OLD_NOTE)
+        self.planned()
+
+    def test_a_late_plan_says_nothing_against_the_one_that_is_shown(self):
+        self.have(LIFE, FIRE)
+        self.planned()
+        cost = self.said
+        self.have(MANA, COLD, base='Ruby Ring')
+        self.page._go()
+        self.page.back()                        # that plan is still being worked out
+        self.assertNotEqual(self.said, cost)
+        self.until(lambda: self.said == cost)
+        self.assertEqual(self.page.dot.cget('fg'), DOTS['ok'])
+
+    def test_the_list_is_opened_after_the_plan(self):
+        """What was typed there has nothing to do with what the plan was asked for with."""
+        self.have(LIFE, MANA, FIRE)
+        self.page.mine.set(True)
+        self.page._drop(self.line('Mana'))
+        self.page._choose('suffix')
+        self.page._take(crafting.find(GEAR, COLD[0]), COLD[1])
+        self.planned()
+        for typed in '', 'cold':
+            self.page._choose('suffix')
+            self.page.find.insert(0, typed)
+            self.page._found(new=True)
+            self.page._close()
+            self.page._draw()
+        self.page.way.set('keep')
+        self.page._show()
+        self.until(lambda: 'keep' in self.page.tellers)
+        self.page._choose('suffix', self.line('Cold'))
+        self.page.find.insert(0, 'fire')
+        self.page._found(new=True)
+        self.page._take(crafting.find(GEAR, FIRE[0]), 75)
+        self.assertEqual(self.said, craft_page.OLD_NOTE)
+
+    def test_known_from_the_moment_the_plan_is_asked_for(self):
+        """Two items are being made: the first plan of one of them comes when the other one is on the card."""
+        self.have(LIFE)
+        self.planned()
+        self.have(MANA, FIRE, base='Ruby Ring')
+        self.page.mine.set(True)
+        self.page._drop(self.line('Mana'))
+        self.page._go()
+        self.assertTrue(self.app.window.crafts('Sapphire Ring'))
+        self.app.bench._put(lambda: self.app.bench._say('busy', 'after it'))
+        self.until(lambda: self.said == 'after it')
+        self.assertTrue(self.app.window.crafts('Ruby Ring'))
+        self.assertIsNone(self.page.plans)
+        self.have(MANA, COLD, base='Ruby Ring')
+        self.assertEqual([w.mod.text for w in self.page.wants()], [FIRE[0]])
+        self.until(lambda: self.page.plans is not None)
+
     def test_what_to_aim_for(self):
         """Players' opinion: stars, a word about the item, and sets of modifiers. A set goes onto the card, and what my own item has stays there."""
         self.have(LIFE, MANA)
@@ -371,6 +466,13 @@ class Crafting(Whole):
         self.page.mine.set(True)
         self.page._aim(wants[1:])
         self.assertEqual(sorted(self.page.wants()), sorted(wants[1:]))
+        self.assertEqual({m.text for m, *_ in self.page.hand().mods}, {LIFE[0], MANA[0]})
+        self.page.mine.set(False)
+        self.have(LIFE, MANA)
+        self.page._aim(wants[1:])                       # the other way round: first the set, and then the player says that he has this item
+        self.assertEqual(len([w for w in every(self.page.rows) if isinstance(w, style.Tick)]), len(wants[1:]))
+        self.page.mine.set(True)
+        self.page._draw()
         self.assertEqual({m.text for m, *_ in self.page.hand().mods}, {LIFE[0], MANA[0]})
         self.page._choose('prefix')
         self.assertIn('★★', ' '.join(words(self.page.found)))
@@ -404,6 +506,13 @@ class Crafting(Whole):
         self.planned()
         self.assertEqual(list(self.page.tellers), ['white'])
         self.assertIn('ล็อกอยู่ขวาง', self.shown)
+        self.assertIn('ล็อกอยู่ขวาง', self.page.advice())
+        self.page.clear()
+        self.have(LIFE, MANA)
+        self.planned()                                  # from a white base type: nobody has asked about this item yet
+        self.page.mine.set(True)
+        self.page._show()
+        self.assertNotIn('ล็อกอยู่ขวาง', self.shown + self.page.advice())
 
     def test_the_trade_site(self):
         """A press opens one page in the browser, with everything in its address; the program asks that site for nothing."""
@@ -588,6 +697,16 @@ class Brains(Whole):
         with mock.patch.object(brain_window.messagebox, 'askyesnocancel', lambda *a, **k: True):
             self.win.open(other)
         self.assertEqual((self.win.file, 'ยังไม่บันทึก' in self.app.shelf.text(file)), (other, True))
+
+    def test_the_places_in_a_clip(self):
+        """Six buttons at most, in a row of their own; a guide without a clip has no such row."""
+        head = '# หนึ่ง\nที่มา: https://www.youtube.com/watch?v=abcdefghijk\n\n## ขั้นตอน\n'
+        clip, note = self.app.shelf.save(head + ''.join(f'{n}. [{n}:33] ก\n' for n in range(1, 9))), self.app.shelf.save('# สอง\n\n## ขั้นตอน\n1. ก\n')
+        self.win.open(clip)
+        self.assertEqual([w.cget('text') for w in self.win.times.winfo_children()], [f'{n}:33' for n in range(1, 7)])
+        self.assertEqual(self.win.times.winfo_manager(), 'pack')
+        self.win.open(note)
+        self.assertEqual((self.win.times.winfo_children(), self.win.times.winfo_manager()), ([], ''))
 
     def test_one_of_my_own(self):
         self.win.open('')

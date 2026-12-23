@@ -299,7 +299,9 @@ class Plans(unittest.TestCase):
         self.assertIsNone(p.hand)
         self.assertIsNone(p.keep)
         self.assertEqual(p.best(), 'white')
-        _, p = self.three((LIFE, 60), (FIRE, 60), has=((COLD, 20, 'fractured'), (LIFE, 60)))
+        hand, p = self.three((LIFE, 60), (FIRE, 60), has=((COLD, 20, 'fractured'), (LIFE, 60)))
+        cost, error = self.played(p.hand, 150, white=p.white, hand=hand)            # who counts what stands on the item finds its way through the tables
+        self.assertLess(abs(cost - p.hand.cost), 4 * error + .04 * p.hand.cost)
         self.assertTrue(all(c.look.others[1] + sum(i in c.look.have + c.look.low for i, w in enumerate(p.keep.wants) if w.mod.affix == 'suffix') <= 3 for c in p.keep.cases))
         self.assertEqual(p.keep.start.others, (0, 1))          # it is counted: the player sees it on the item
         self.assertNotIn('fracture', [s.act.kind for s in p.keep.steps])
@@ -338,6 +340,20 @@ class Plans(unittest.TestCase):
         self.assertIn('ไม่ใช้ของที่อาจลบมัน', ''.join(t for t, *_ in words.Teller(p.hand, self.gear, money).summary()))
         _, other = self.three(*wants, has=((LIFE, 75), (COLD, 20)))
         self.assertEqual([w.mod.text for w in other.hand.aside], [DARK])
+
+    def test_what_the_plan_goes_on_with_is_not_thrown_away(self):
+        """A plan weighs the trouble of new base types, too. What it goes on with is shown first, also when the way from a white base type costs a little less money."""
+        _, p = self.three((LIFE, 60), (FIRE, 60), (COLD, 60), has=(('#% increased Odd prefix Thing AAA', 40),), rarity='magic')
+        self.assertTrue(p.hand.cost > p.white.cost and p.hand.now)
+        self.assertEqual(p.best(), 'hand')
+        self.assertIn('ขั้นต่อไป', words.Teller(getattr(p, p.best()), self.gear, money).next())
+
+    def test_the_chance_that_is_told_is_for_this_item(self):
+        """A step tells the average of all items it is used on. Over the game stands the chance for the one in hand."""
+        _, p = self.three((LIFE, 75), (FIRE, 60), has=((LIFE, 75), ('#% increased Odd prefix Thing AAA', 40)))
+        step = next(s for s in p.hand.steps if s.act == p.hand.now)
+        self.assertGreater(step.chances[0], 1.3 * p.hand.hope)
+        self.assertIn(words.percent(p.hand.hope), words.Teller(p.hand, self.gear, money).next())
 
     def test_a_desecrated_one_that_is_not_good_enough(self):
         """It is a lesser tier of a wanted modifier: that one cannot come before it is gone, and no other can be desecrated. The item is worth something all the same."""
@@ -412,6 +428,16 @@ class Words(unittest.TestCase):
             self.assertIn(part, text)
         for s in self.plan.steps:
             self.assertIn(s.act.uses[0], text)
+
+    def test_what_is_in_neither_table(self):
+        """Only the most frequent conditions are listed. What is not among them may be thrown away only when all that is worth going on with is there."""
+        lost, go = ([c for c in self.plan.cases if (c.act is None) == gone] for gone in (True, False))
+        self.assertTrue(len(lost) > words.AGAIN and go)
+        for count, bin_ in (words.CASES, True), (words.CASES + 1, False):
+            look = plan.Look('rare', (0,), (), (1, 1))
+            t = words.Teller(self.plan._replace(cases=(*lost, *(plan.Case(look._replace(others=(1, n)), go[0].act, .001) for n in range(count)))), self.gear, money)
+            text = ''.join(p[0] for p in t.stops())
+            self.assertEqual(('ให้ทิ้งเช่นกัน' in text, 'กด Ctrl+C ที่ไอเทมในเกม โปรแกรมจะบอกว่าควรทำต่อหรือทิ้ง' in text), (bin_, not bin_))
 
     def test_a_step_that_only_fills_places(self):
         """A Fracturing Orb needs four modifiers. Nobody hopes for anything from the orbs that bring the last ones."""

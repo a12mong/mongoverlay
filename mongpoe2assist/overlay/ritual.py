@@ -8,6 +8,7 @@ window is recognised by the lines of its grid.
 import functools
 import hashlib
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 import cv2
@@ -25,14 +26,23 @@ POOR = .79                                  # below this it may be an item witho
 EVEN = .75, 1.4                             # an item is about as bright against its icon as its number against white, else a tooltip hides a part
 BARE = 62                                   # how far the art may be off where the numeral of a grade would be, else something lies over it
 GROW = 3                                    # px around the written number that are left out with it: its dark outline, at every shift
+FAR, LONG = .97, .49                        # of a cell: where a number of four digits may end, and one of three ends at least
+GAP = 5                                     # px between two digits, at most
+WHOLE = .95                                 # so much like its icon that no long number can have led astray
 CLOSE = .15                                 # candidates this near the best shape score are ranked again by colour
 THAI = .087                                 # the Thai client writes the numbers this much of a cell lower than the English one, and wider
 SAME = 4                                    # how much brighter or darker a spot of a cell may be and still be the same: two essences differ by only 15
+EDGE = .5                                   # no part of an item is that much darker than another one, unless the edge of a tooltip runs through it: real ones have .57 and more, those .25
+FEW, STRANGE = 40, .3                       # px of bare ground that tell something, and the part of them that may have another colour. Real items have up to .14, a socket on an armour that looked like a rune .49
 GREY = .30                                  # how far colours must follow the icon: deferred items are drawn without colour
 BLUE = np.array([29, 4, 4], np.float32)     # cell background (BGR) behind an item
 TIERS = {0: '', 2: 'Greater ', 3: 'Perfect '}       # same picture, told apart by the numeral in the corner
-PILES = {'Currency', 'Essences', 'Runes', 'SoulCores', 'Idols', 'Ritual', 'Abyss', 'Delirium', 'Breach', 'Expedition', 'Verisium', 'Forgemarks'}
-SINGLE = re.compile('Gaze$|Thesis$|Ore$|Key$|^Carved |^Emergent |^Breachstone$')         # the few in these lists that do not stack
+PILES = {'Currency': 40, 'Essences': 10, 'Runes': 10, 'SoulCores': 10, 'Idols': 10, 'Ritual': 10, 'Abyss': 20,
+         'Delirium': 10, 'Breach': 20, 'Expedition': 20, 'Verisium': 20, 'Forgemarks': 20}          # largest stack in an inventory, by the list an item comes from
+LARGE = {'Verisium': 1000, 'Exceptional Verisium': 50, 'Breach Splinter': 300, 'Simulacrum Splinter': 300, 'Call of the Shadows': 5}
+PILED = 'Breachstone', 'Cryptic Key'        # single ones, too, but a special stash tab has a slot where they pile up
+POOL = ThreadPoolExecutor(2)                # cells are compared by two threads: a full stash tab is done in two thirds of the time. More are no faster, and take time from the game
+SINGLE = re.compile('Gaze$|Thesis$|Ore$|Key$|Reliquary Key:|^Carved |^Emergent |^Breachstone$')         # the few in these lists that do not stack
 
 
 def blank(a, cell):
@@ -55,16 +65,30 @@ def plain(px):
     return px
 
 
-def written(pad):
-    """The pixels of a cell where the game may have written how many pieces there are, for all shifts."""
+def written(pad, far=.75):
+    """The pixels of a cell where the game may have written how many pieces there are, for all shifts. far: how far to the right the number may go."""
+    return cv2.dilate(_white(pad, far), np.ones((2 * GROW + 1, 2 * GROW + 1), np.uint8))[SHIFT:-SHIFT, SHIFT:-SHIFT].ravel() > 0
+
+
+def painted(pad, least):
+    """A cell with the number painted over, None when there is none that goes at least this far to the right."""
+    out = _white(pad, FAR)
+    on = np.flatnonzero(out.any(0))         # columns with ink; the number goes on up to the first gap
+    if not len(on) or on[np.append(np.diff(on) > GAP, True).argmax()] < SHIFT + least * (len(pad) - 2 * SHIFT):
+        return None
+    return cv2.inpaint(pad.astype(np.uint8), cv2.dilate(out, np.ones((5, 5), np.uint8)), 3, cv2.INPAINT_TELEA).astype(np.float32)
+
+
+def _white(pad, far):
+    """1 where the pixels at the upper left of a cell are as white as a number."""
     s = len(pad) - 2 * SHIFT
-    part = slice(SHIFT + int(.07 * s), SHIFT + int(.46 * s)), slice(SHIFT + int(.07 * s), SHIFT + int(.75 * s))
+    part = slice(SHIFT + int(.07 * s), SHIFT + int(.46 * s)), slice(SHIFT + int(.07 * s), SHIFT + int(far * s))
     p = pad[part]
     low = p.min(2)
     top = white(low)
     out = np.zeros(pad.shape[:2], np.uint8)
     out[part] = (low > .7 * top) & (p.max(2) - low < .25 * top)
-    return cv2.dilate(out, np.ones((2 * GROW + 1, 2 * GROW + 1), np.uint8))[SHIFT:-SHIFT, SHIFT:-SHIFT].ravel() > 0
+    return out
 
 
 def occupied(core):
@@ -111,9 +135,11 @@ def cos(a, b):
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-6))
 
 
-def stacks(item):
-    """Does the game write on this item how many it is, even on a single one?"""
-    return item.kind in PILES and not SINGLE.search(item.name)
+def most(item, special=False):
+    """How many pieces of an item fit into one cell of an inventory, or into its slot in a special stash tab. On all that can be more than one the game writes how many there are, even on a single one."""
+    if special and (item.kind in PILES or item.kind == 'Fragments') and (item.name in PILED or not SINGLE.search(item.name)):
+        return 50_000
+    return LARGE.get(item.name) or (1 if SINGLE.search(item.name) else PILES.get(item.kind, 1))
 
 
 def white(low):
@@ -144,12 +170,14 @@ def bare(core, hit, big):
 class Big(NamedTuple):
     """One icon at the size it has in the window."""
     weight: np.ndarray
-    template: np.ndarray        # already times weight
+    template: np.ndarray
     hue: np.ndarray
     where: np.ndarray           # which of 16x16 spots a cell are art
     tint: np.ndarray            # their colours around the mean
     strength: float             # its contrast
     corner: np.ndarray          # the part where the numeral of a grade is drawn
+    level: np.ndarray           # brightest colour of each px, on the ground of a cell
+    empty: np.ndarray           # where there is nothing of the picture, apart from the places for number and numeral
 
 
 class Hit(NamedTuple):
@@ -159,6 +187,7 @@ class Hit(NamedTuple):
     gap: float                  # of the runner-up to it, below 0
     others: tuple               # the numbers of those that fit about as well
     light: float                # contrast against that of the icon: about 1, a third of it under a tooltip
+    corner: tuple = (0, 0)      # x, y where the picture was found
 
 
 class Matcher:
@@ -174,7 +203,7 @@ class Matcher:
         flat = [prepare(p, self.small, cells) for p in pictures]
         self.weights = np.stack([f[1].ravel() for f in flat])
         self.templates = self.weights * np.stack([f[0].ravel() for f in flat])
-        self.big = functools.lru_cache(200)(self._big)
+        self.big = functools.lru_cache(400 if w * h == 1 else 200)(self._big)          # a full stash tab asks for 400 of them
 
     def _big(self, k):
         w, h = self.cells
@@ -182,7 +211,8 @@ class Matcher:
         a = cv2.resize(wt[..., 0], (16 * w, 16 * h), interpolation=cv2.INTER_AREA)
         where = a > .9 * a.max()
         c = blur(colour(rgb), self.cells)[where]
-        return Big(wt.ravel(), (wt * t).ravel(), chroma(rgb, self.cells), where, c - c.mean(0), float(np.sqrt((wt * (rgb - (wt * rgb).sum()) ** 2).sum())), corner(rgb))
+        return Big(wt.ravel(), t.ravel(), chroma(rgb, self.cells), where, c - c.mean(0), float(np.sqrt((wt * (rgb - (wt * rgb).sum()) ** 2).sum())), corner(rgb), rgb.max(2),
+                   (np.abs(rgb - BLUE).max(2) < 1.5) & (blank(np.ones(rgb.shape[:2], np.float32), self.size[0] / w) > 0))
 
     def match(self, img, x, y, keep=16):
         """The best Hit for an item whose top-left is at x, y in img, or None."""
@@ -194,9 +224,23 @@ class Matcher:
         if pad.shape[:2] != (sy + 2 * SHIFT, sx + 2 * SHIFT) or not occupied(pad[8:-8, 8:-8]):
             return None
         pad = plain(pad)
+        # crop at every shift, so all candidates are one matrix product
+        n = 2 * SHIFT + 1
+        crops = np.stack([pad[j:j + sy, i:i + sx].ravel() for j in range(n) for i in range(n)])
+        hit = self._best(pad, pad, crops, x, y, keep)
+        if self.cells == (1, 1) and (not hit or hit.score < WHOLE) and (clean := painted(pad, LONG * sure(hit))) is not None:
+            first, again = hit, self._best(pad, clean, crops, x, y, keep, FAR)         # a long number hides so much that the right one may not have made the shortlist
+            hit, other = sorted((first, again), key=lambda h: -h.score if h else 0)
+            if hit and other and hit.score - other.score < -TIE:           # about as good: what either look holds for possible stays so
+                hit = hit._replace(others=(*hit.others, *(k for k in (other.k, *other.others) if k != hit.k and k not in hit.others)), gap=max(hit.gap, other.gap if other.k == hit.k else -.01))
+        return hit
+
+    def _best(self, pad, clean, crops, x, y, keep, far=.75):
+        """The Hit for what is in `pad`, a cell with SHIFT px around it. clean: the same for the shortlist; crops: the cell at every shift."""
+        (sx, sy), n = self.size, 2 * SHIFT + 1
         # shortlist: small copies at 9 shifts, or an off-centre item loses to a wrong one here
         d = (0, SHIFT, 2 * SHIFT)
-        c = np.stack([cv2.resize(pad[j:j + sy, i:i + sx], self.small, interpolation=cv2.INTER_AREA).ravel() for j in d for i in d])
+        c = np.stack([cv2.resize(clean[j:j + sy, i:i + sx], self.small, interpolation=cv2.INTER_AREA).ravel() for j in d for i in d])
         # icons on the left: `c @ weights.T` is 100 times slower in OpenBLAS
         m = self.weights @ c.T
         sd = np.sqrt(np.maximum(self.weights @ (c * c).T - m * m, 1e-6))
@@ -205,28 +249,49 @@ class Matcher:
         top = top[rough[top] > .55]     # right answers: from .65 up, and first in this list
         if not len(top):
             return None
-        # crop at every shift, so all candidates are one matrix product
-        n = 2 * SHIFT + 1
-        crops = np.stack([pad[j:j + sy, i:i + sx].ravel() for j in range(n) for i in range(n)])
         big = [self.big(int(k)) for k in top]
-        fw, ft, strength = np.stack([b.weight for b in big]), np.stack([b.template for b in big]), np.array([b.strength for b in big])
-        if self.cells == (1, 1):        # what is written on an item is no part of it
-            t = np.divide(ft, fw, out=np.zeros_like(ft), where=fw > 0)
-            fw = fw * ~np.repeat(written(pad), 3)
+        fw, t, strength = np.stack([b.weight for b in big]), np.stack([b.template for b in big]), np.array([b.strength for b in big])
+        free = 1.
+        if self.cells == (1, 1):        # what is written on an item is no part of it, and its white none of its colours
+            bare_ = ~written(pad, far)
+            free = np.repeat(cv2.resize(bare_.reshape(sy, sx).astype(np.float32), (16, 16), interpolation=cv2.INTER_AREA).ravel() > .5, 2)
+            fw *= np.repeat(bare_, 3)
             fw /= fw.sum(1, keepdims=True)
             t -= (fw * t).sum(1, keepdims=True)
             left = np.sqrt((fw * t * t).sum(1, keepdims=True))
-            ft, strength = fw * t / left, strength * left[:, 0]
+            t /= left
+            strength = strength * left[:, 0]
         m = fw @ crops.T
         sd = np.sqrt(np.maximum(fw @ (crops * crops).T - m * m, 1e-6))
-        score = ft @ crops.T / sd
+        score = (fw * t) @ crops.T / sd
         at = score.argmax(1)
         best = score.max()
-        near = [(float(score[i, b]) + .5 * cos(chroma(crops[b].reshape(sy, sx, 3), self.cells), big[i].hue), int(k), float(score[i, b]), float(score[i, b] * sd[i, b] / strength[i]))
+        near = [(float(score[i, b]) + .5 * cos(chroma(crops[b].reshape(sy, sx, 3), self.cells) * free, big[i].hue * free), int(k), float(score[i, b]), float(score[i, b] * sd[i, b] / strength[i]), int(b))
                 for i, (k, b) in enumerate(zip(top, at)) if score[i, b] > best - CLOSE]
         near.sort(reverse=True)
-        rank, k, score, light = near[0]
-        return Hit(k, score, near[1][0] - rank if len(near) > 1 else -1., tuple(n[1] for n in near[1:] if n[0] - rank > TIE), light)
+        rank, k, score, light, b = near[0]
+        return Hit(k, score, near[1][0] - rank if len(near) > 1 else -1., tuple(o[1] for o in near[1:] if o[0] - rank > TIE), light, (x - SHIFT + b % n, y - SHIFT + b // n))
+
+    def even(self, img, hit):
+        """Is an item of one cell equally bright all over, measured against its icon? If not, the edge of a tooltip runs through it, and perhaps through its number."""
+        (x, y), s = hit.corner, self.size[0]
+        pad = img[y - SHIFT:y + s + SHIFT, x - SHIFT:x + s + SHIFT].astype(np.float32)
+        use = blank(np.ones((s, s), np.float32), s) * ~written(pad).reshape(s, s)
+        want = self.big(hit.k).level
+        there = np.minimum(plain(pad)[SHIFT:-SHIFT, SHIFT:-SHIFT].max(2), 1.25 * want)          # a bright frame over its rim does not count
+        for along in 0, 1:
+            p, q, n = (cv2.blur((v * use).sum(along)[None], (5, 1))[0] for v in (there, want, np.ones_like(want)))
+            light = p[n > 8] / q[n > 8]             # of every column, then of every row
+            if light.min() < EDGE * light.max():
+                return False
+        return True
+
+    def alone(self, img, hit):
+        """Is there bare ground wherever the picture of an item of one cell is empty? If not, this is a piece of some larger thing, such as a socket with a rune, that looks like it."""
+        (x, y), s = hit.corner, self.size[0]
+        pad = plain(img[y - SHIFT:y + s + SHIFT, x - SHIFT:x + s + SHIFT].astype(np.float32))
+        ground = pad[SHIFT:-SHIFT, SHIFT:-SHIFT][self.big(hit.k).empty & ~written(pad, FAR).reshape(s, s)]
+        return len(ground) < FEW or float(((ground[:, 1:].max(1) > 26) | (ground[:, 0] > 60)).mean()) < STRANGE          # darker is right, too: a tooltip may lie over it
 
     def grey(self, img, x, y, k):
         """The item at x, y was just deferred or bought: the game draws it without colour, so look-alikes cannot be told apart."""
@@ -317,15 +382,15 @@ def again(img, box, pile, down=0.):
     return 255 - cv2.resize(p, None, fx=72 / len(p), fy=72 / len(p), interpolation=cv2.INTER_CUBIC)
 
 
-def _lines(g):
+def lines(g):
     """How much every column of a grey picture stands out as a thin line against what is 3 px beside it."""
     v = np.minimum(g[:, 3:-3] - g[:, :-6], g[:, 3:-3] - g[:, 6:])
     return np.pad(np.clip(v, -4, 12).mean(0), 3)
 
 
-def _comb(v, start, n):
+def comb(v, start, n, cell=CELL):
     """(weakest but two, mean) of n + 1 lines one cell apart, the first at `start`."""
-    i = np.round(start + np.arange(n + 1) * CELL).astype(int)
+    i = np.round(start + np.arange(n + 1) * cell).astype(int)
     if i[0] < 1 or i[-1] + 1 >= len(v):
         return -9., -9.
     at = np.maximum(np.maximum(v[i - 1], v[i]), v[i + 1])
@@ -334,16 +399,16 @@ def _comb(v, start, n):
 
 def _grid(g, xs):
     """Left edge of a grid of COLS x ROWS cells with its top line at GRID_Y, for the first line at one of `xs`, or None."""
-    v = _lines(g[round(GRID_Y):round(GRID_Y + ROWS * CELL)])
-    fits = [(x, *_comb(v, x, COLS)) for x in xs]
+    v = lines(g[round(GRID_Y):round(GRID_Y + ROWS * CELL)])
+    fits = [(x, *comb(v, x, COLS)) for x in xs]
     if not fits:
         return None
     x, least, mean = max(fits, key=lambda f: f[2])
     if least < 1 or mean < 4:
         return None
     # shops and stash tabs have the same cells, but their lines lie elsewhere or go on below the tenth row
-    h = _lines(g[:, round(x) + 4:round(x + COLS * CELL) - 4].T)
-    y, low, high = max(((y, *_comb(h, y, ROWS)) for y in np.arange(GRID_Y - 12, GRID_Y + 12.5, .5)), key=lambda f: f[2])
+    h = lines(g[:, round(x) + 4:round(x + COLS * CELL) - 4].T)
+    y, low, high = max(((y, *comb(h, y, ROWS)) for y in np.arange(GRID_Y - 12, GRID_Y + 12.5, .5)), key=lambda f: f[2])
     if low < 1.5 or high < 4 or abs(y - GRID_Y) > 3:
         return None
     below = round(GRID_Y + (ROWS + 1) * CELL)
@@ -358,6 +423,8 @@ class Offer(NamedTuple):
     items: list         # what it can be, dearest first: more than one when they share a picture
     doubt: bool         # it may be something else, of a very different price
     light: float        # see Hit
+    corner: tuple       # x, y of the item's own picture in the same picture
+    whole: bool = True  # False: a tooltip covers a part of it; None: its number is too small to be read
 
 
 class Reader:
@@ -410,7 +477,8 @@ class Reader:
         """Offers in the open window, after find()."""
         k = HIGH / img.shape[0]
         x0, y0 = self.x - 12, GRID_Y - 12
-        part = img[round(y0 / k):round((GRID_Y + ROWS * CELL + 12) / k), max(0, round(x0 / k)):round((self.x + COLS * CELL + 12) / k)]
+        a, b = max(0, round(x0 / k)), round(y0 / k)
+        part = img[b:round((GRID_Y + ROWS * CELL + 12) / k), a:round((self.x + COLS * CELL + 12) / k)]
         if k != 1:
             part = cv2.resize(part, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
         s = round(CELL)
@@ -424,28 +492,43 @@ class Reader:
                 changed.add(cell)
         if not changed:
             return self.shown
-        # every place where an item of each size fits, then keep the best ones that do not overlap
-        for cell, (x, y) in at.items():
-            for size, m in self.matchers.items():
-                area = cover(cell, size)
-                if (cell, size) not in self.hits or not changed.isdisjoint(area):
-                    hit = m.match(part, x, y) if all(a in at and self.cells[a][1] for a in area) else None
-                    self.hits[cell, size] = hit
-                    self.dim[cell, size] = sure(hit) and m.grey(part, x, y, hit.k)
-        taken, out = set(), []
-        for (cell, size), hit in sorted(((a, h) for a, h in self.hits.items() if sure(h)), key=lambda p: -p[1].score):
-            area = cover(cell, size)
-            if not taken.isdisjoint(area):
-                continue
-            taken |= area
-            if self.dim[cell, size] or not self.items[size][hit.k]:
-                continue
+        for known in self.hits, self.dim:
+            for place in [p for p in known if not changed.isdisjoint(cover(*p))]:
+                del known[place]
+        out = []
+        for cell, size, hit in self.search(part, at, {c for c, (_, full) in self.cells.items() if full}, self.hits):
             x, y = at[cell]
-            box = (x + x0) / k, (y + y0) / k, size[0] * CELL / k, size[1] * CELL / k
-            core = part[round(y):round(y) + s, round(x):round(x) + s].astype(np.float32)
-            out.append(Offer(box, *self.name(size, hit, core), hit.light))
+            if (cell, size) not in self.dim:
+                self.dim[cell, size] = self.matchers[size].grey(part, x, y, hit.k)
+            if not self.dim[cell, size] and self.items[size][hit.k]:
+                out.append(self.offer(((x + x0) / k, (y + y0) / k, size[0] * CELL / k, size[1] * CELL / k), part, x, y, size, hit, a, b, k))
         self.shown = sorted(out, key=lambda o: (o.box[1], o.box[0]))
         return self.shown
+
+    def search(self, part, at, full, hits, quick=False):
+        """[(cell, size, Hit)] of the items in a grid, the best first and none over another. at: {(column, row): (x, y) in the picture `part`}; full: cells with something in them;
+        hits: what is known already, added to; quick: where an item of one cell is sure, no larger one is looked for."""
+        done = set()
+        for size, m in self.matchers.items():           # one cell first
+            new = [cell for cell in at if (cell, size) not in hits]
+            whole = [cell for cell in new if (area := cover(cell, size)) <= full and area.isdisjoint(done)]
+            hits.update({(cell, size): None for cell in new})
+            hits.update(zip([(cell, size) for cell in whole], POOL.map(lambda cell: m.match(part, *at[cell]), whole)))
+            if quick and size == (1, 1):
+                done = {cell for cell in at if (h := hits[cell, size]) and h.score >= SURE}
+        taken, out = set(), []
+        for (cell, size), hit in sorted(((p, h) for p, h in hits.items() if sure(h)), key=lambda p: -p[1].score):
+            area = cover(cell, size)
+            if taken.isdisjoint(area):
+                taken |= area
+                out.append((cell, size, hit))
+        return out
+
+    def offer(self, box, part, x, y, size, hit, left, top, k):
+        """The Offer in this box of the picture, found at x, y of `part`: a piece of it that begins at left, top and is k times as large."""
+        s = round(CELL)
+        core = part[round(y):round(y) + s, round(x):round(x) + s].astype(np.float32)
+        return Offer(box, *self.name(size, hit, core), hit.light, (left + hit.corner[0] / k, top + hit.corner[1] / k), size != (1, 1) or self.matchers[size].even(part, hit))
 
     def filled(self, img):
         """Boxes of all cells with something in them, after read()."""

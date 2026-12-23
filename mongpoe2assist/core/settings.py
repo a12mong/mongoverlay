@@ -19,9 +19,10 @@ class Settings:
     copy: bool = True           # the game's own copy key, Ctrl+C on an item, brings its price at once
     ground: bool = True         # what to look for
     ritual: bool = True
+    stash: bool = True          # prices in the open stash tab and the inventory
     runeshape: bool = True
     rumours: bool = True
-    least: float = 1.           # ex; cheaper things on the ground get no tag
+    least: float = 1.           # ex; cheaper things on the ground, in the stash and in the inventory get no tag
     shine: float = 25.          # ex; from here on a thing stands out, is listed and heard
     stay: float = 5.            # s that tags stay on the ground
     names: bool = False         # the name that was read stands beside each price of the Expedition

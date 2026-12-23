@@ -28,6 +28,7 @@ READS_NOTE = ('• ดูเฉพาะภาพในหน้าต่าง�
               '• อ่านข้อความในคลิปบอร์ด 1 ครั้ง เมื่อคุณกด Ctrl+C ในเกม 1 ครั้ง\n'
               '   และอ่านภาพหรือข้อความเมื่อคุณกดวางในหน้า Craft Guide\n'
               '• ดูว่าปุ่มอ่านจอ ปุ่มเดิน คลิก ลูกกลิ้งเมาส์ หรือจอยถูกใช้อยู่ไหม\n'
+              '   ระหว่างที่มีราคาในคลัง ดูปุ่ม C G I P U ลูกศร และจุดที่คลิกด้วย\n'
               '   เพื่อรู้ว่าต้องอ่านและต้องเก็บป้ายเมื่อไร ไม่บันทึกว่ากดอะไร\n'
               '• ไม่อ่านหน่วยความจำเกม ไม่แก้ไฟล์เกม\n'
               '• ไม่กดปุ่มหรือคลิกแทนผู้เล่น\n'
@@ -48,7 +49,7 @@ READS_NOTE = ('• ดูเฉพาะภาพในหน้าต่าง�
 
 WIDE = 600                      # px: the window when it opens
 PLACE = re.compile(r'(\d{3,5})x(\d{3,5})\+(-?\d{1,5})\+(-?\d{1,5})')
-READS = (('ground', 'ของบนพื้น'), ('ritual', 'Ritual (Favours)'), ('runeshape', 'Expedition (Runeshape)'), ('rumours', 'ข่าวลือเกาะ'))
+READS = (('ground', 'ของบนพื้น'), ('ritual', 'Ritual (Favours)'), ('runeshape', 'Expedition (Runeshape)'), ('rumours', 'ข่าวลือเกาะ'), ('stash', 'คลังและกระเป๋า'))
 
 
 class Window:
@@ -155,10 +156,11 @@ class Window:
         self.league.bind('<<ComboboxSelected>>', self._league)
         self.button = ttk.Button(g, text='อัปเดตราคา', command=self.on.renew)
         rows = (('ลีก', self.league, self.button), ('หน่วย', self._choice(g, 'unit', UNITS, 36), None),
-                ('ขึ้นป้ายบนพื้นตั้งแต่', self._number(g, 'least', 0, 1e5, 1, 'ex'), None),
+                ('ขึ้นป้ายบนพื้น/คลังตั้งแต่', self._number(g, 'least', 0, 1e5, 1, 'ex'), None),
                 ('เน้นว่าเป็นของแพงตั้งแต่', self._number(g, 'shine', 0, 1e6, 5, 'ex'), self._check(g, 'sound', 'มีเสียงเตือน')),
-                ('ป้ายบนพื้นอยู่นาน', self._number(g, 'stay', 1, 60, 1, 'วินาที'), self._check(g, 'names', 'ขึ้นชื่อใน Expedition ด้วย')))
+                ('ป้ายบนพื้นอยู่นาน', self._number(g, 'stay', 1, 60, 1, 'วินาที'), None))
         self._rows(g, rows)
+        self._check(f, 'names', 'ขึ้นชื่อใน Expedition ด้วย').pack(anchor='w', pady=(4, 0))
         f = self._part(page, 'ในเกม')
         g = ttk.Frame(f)
         g.pack(fill='x')

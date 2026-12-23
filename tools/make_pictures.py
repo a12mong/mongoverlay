@@ -56,9 +56,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 
 from mongpoe2assist import app  # noqa: E402
 from mongpoe2assist.brain import jobs  # noqa: E402
-from mongpoe2assist.core import prices, screen  # noqa: E402
+from mongpoe2assist.core import icons, paths, prices, screen  # noqa: E402
 from mongpoe2assist.craft import sources  # noqa: E402
-from mongpoe2assist.overlay import scan, view  # noqa: E402
+from mongpoe2assist.overlay import digits, ritual, scan, view  # noqa: E402
+from mongpoe2assist.ui import pics  # noqa: E402
 
 W, H = 1600, 900
 GOLD, INK = (216, 182, 116), (228, 221, 208)
@@ -201,6 +202,7 @@ def priced(img, scanner, more=None, least=1., shine=25.):
         rows = view.finds(look.tags, shine)
         if rows:
             p.list(rows, (w, h), shine, scanner.book.div)
+        p.total(look.tags, (w, h), scanner.book.money)
     if more:
         more(p, (w, h))
     out = shoot(top, False)
@@ -229,6 +231,139 @@ def pointed_at(img, x, y, name, lines, keys):
         if k != keys[-1]:
             d.text((at - 17, y0 + h + 43), '+', font=key, fill=(*INK, 255), anchor='mm')
     return np.asarray(im.convert('RGB')).copy()
+
+
+# {(column, row): (what lies there, how many)} of the open stash tab and of the inventory; gear, which has no price: (what it is, its size in cells)
+TAB = {(0, 0): ('Divine Orb', 10), (1, 0): ('Divine Orb', 7), (2, 0): ('Fracturing Orb', 1), (3, 0): ('Orb of Annulment', 12), (4, 0): ('Orb of Chance', 38), (5, 0): ('Vaal Orb', 24), 
+       (0, 1): ('Exalted Orb', 40), (1, 1): ('Exalted Orb', 40), (2, 1): ('Exalted Orb', 26), (3, 1): ('Chaos Orb', 40), (4, 1): ('Chaos Orb', 31), (5, 1): ('Regal Orb', 40), (0, 2): ('Orb of Alchemy', 33), (1, 2): ("Artificer's Orb", 21),
+       (2, 2): ("Gemcutter's Prism", 9), (3, 2): ('Regal Orb', 18), (9, 0): ('Omen of Whittling', 2), (10, 0): ('Omen of Sinistral Erasure', 1), (11, 0): ('Omen of Greater Exaltation', 6), (9, 1): ('Omen of Dextral Annulment', 1),
+       (10, 1): ('Omen of Light', 1), (11, 1): ('Omen of Chance', 1), (0, 4): ('Essence of Horror', 1), (1, 4): ('Essence of the Breach', 3), (2, 4): ('Essence of Opulence', 10), (3, 4): ('Essence of Abrasion', 4), (4, 4): ('Essence of Insanity', 2),
+       (0, 5): ('Essence of Delirium', 5), (1, 5): ('Essence of Hysteria', 2), (7, 4): ('Liquid Despair', 3), (8, 4): ('Liquid Paranoia', 8), (9, 4): ('Celestial Alloy', 2), (10, 4): ('Runic Alloy', 5), (11, 4): ('Sovereign Alloy', 3),
+       (7, 5): ('Reaver Catalyst', 11), (8, 5): ('Refined Necrotic Catalyst', 2), (9, 5): ('Preserved Collarbone', 4), (10, 5): ('Ancient Rib', 1), (11, 5): ('Ancient Jawbone', 1), (0, 7): ('sword', (1, 3)), (1, 7): ('shield', (2, 2)), (3, 7): ('ring', (1, 1)),
+       (4, 7): ('ring', (1, 1)), (1, 9): ('belt', (2, 1)), (4, 9): ('sword', (1, 3)), (7, 7): ('helmet', (2, 2)), (5, 9): ('Greater Rune of Alacrity', 1), (6, 9): ('Perfect Charging Rune', 2), (9, 7): ('coat', (2, 3)), (0, 11): ('Exalted Orb', 12), (1, 11): ('Chaos Orb', 9), (11, 11): ('Divine Orb', 2)}
+BAG = {(0, 0): ('Divine Orb', 3), (1, 0): ('Exalted Orb', 17), (0, 1): ('Chaos Orb', 22), (1, 1): ('Vaal Orb', 6), (3, 0): ('Omen of Greater Exaltation', 2), (3, 1): ('Essence of Opulence', 4), (0, 2): ('Regal Orb', 11), (1, 2): ("Gemcutter's Prism", 5),
+       (5, 0): ('sword', (1, 3)), (6, 0): ('coat', (2, 3)), (8, 0): ('ring', (1, 1)), (9, 1): ('helmet', (2, 2)), (8, 3): ('belt', (2, 1)), (11, 4): ('Orb of Annulment', 2)}
+
+
+def count(img, x, y, n):
+    """How many there are, written on an item whose picture has its corner at x, y (px of img): white with a dark edge, in the strokes the program knows digits by."""
+    face, u, fine = digits.ENGLISH, len(img) / ritual.HIGH, digits.FINE
+    x, y, k = x + face.x * u, y + face.y * u, fine / u                 # k: px of the fine canvas in one of the picture
+    a, b = int(x - 4 * u), int(y - 4 * u)
+    w, h = round((14 * len(str(n)) + 10) * u), round(22 * u)
+    ink = np.zeros((round(h * k), round(w * k)), np.uint8)
+    at = np.array([(x - a) * k, (y - b) * k]) - digits.ROOM[:2]
+    for d in str(n):
+        far, strokes = face.digits[int(d)]
+        cv2.polylines(ink, [np.rint(digits._line(s) + at).astype(np.int32) for s in strokes.split(';')], False, 255)
+        at = at + (far, 0)
+    ink = cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, face.pen))
+    rim = cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (27, 27)))
+    ink, rim = (cv2.resize(v, (w, h), interpolation=cv2.INTER_AREA)[..., None] / 255 for v in (ink, rim))
+    part = img[b:b + h, a:a + w]
+    part[:] = part * (1 - rim) * (1 - ink) + 255 * ink
+
+
+# corners of gear in a square, or in what it is wide and high
+GEAR = {'sword': ((.5, .03), (.6, .1), (.6, .64), (.86, .67), (.86, .72), (.58, .73), (.58, .92), (.66, .95), (.5, .98), (.34, .95), (.42, .92), (.42, .73), (.14, .72), (.14, .67), (.4, .64), (.4, .1)),
+        'shield': ((.5, .06), (.86, .18), (.84, .54), (.5, .92), (.16, .54), (.14, .18)), 'belt': ((.03, .34), (.4, .36), (.4, .24), (.6, .24), (.6, .36), (.97, .34), (.97, .66), (.6, .64), (.6, .76), (.4, .76), (.4, .64), (.03, .66)),
+        'helmet': ((.5, .06), (.74, .14), (.87, .38), (.87, .84), (.7, .92), (.67, .58), (.55, .5), (.55, .8), (.45, .8), (.45, .5), (.33, .58), (.3, .92), (.13, .84), (.13, .38), (.26, .14)),
+        'coat': ((.36, .05), (.5, .12), (.64, .05), (.92, .16), (.99, .42), (.82, .47), (.79, .36), (.82, .95), (.18, .95), (.21, .36), (.18, .47), (.01, .42), (.08, .16))}
+
+
+def gear(what, w, h, ink=(150, 140, 122)):
+    """[h, w, red green blue alpha] Something to wear, w px wide and h px high."""
+    im, big = np.zeros((h, w, 4)), 4
+    if what == 'ring':
+        s = min(w, h)
+        for ink, r, x in ((58, 50, 38), .36, .56), ((176, 160, 128), .33, .56), ((92, 80, 60), .235, .56):
+            pics._lay(im, ink, pics._disc(s, .5, x, r))
+        im[pics._disc(s, .5, .56, .205) > .5] = 0
+        pics._lay(im, (40, 34, 60), pics._shape(s, [(.5, .04), (.68, .17), (.5, .36), (.32, .17)]))
+        pics._lay(im, (168, 120, 214), pics._shape(s, [(.5, .08), (.63, .17), (.5, .31), (.37, .17)]))
+        return im
+    points, middle = np.array(GEAR[what]), np.array([.5, .5])
+    for inner, c in (1, .38), (.86, 1.), (.86, 1.35):
+        mask = np.zeros((h * big, w * big), np.uint8)
+        cv2.fillPoly(mask, [((middle + (points - middle) * inner) * (w * big, h * big)).astype(np.int32)], 255)
+        if c > 1:
+            mask[:, w * big // 2:] = 0          # lit from the left
+        pics._lay(im, np.minimum(255, np.array(ink) * c), cv2.resize(mask, (w, h), interpolation=cv2.INTER_AREA) / 255, .8 if c > 1 else 1.)
+    return im
+
+
+def signed(name, n):
+    """One of the program's own drawings with a sign on it: in the game no two are alike, either."""
+    im, c = pics.drawing(name, 106), np.array(pics.colour(name), float)
+    a, points, r, deep = np.arange(2 * (3 + n % 5)), 3 + n % 5, .17 + .035 * (n % 3), (.38, .62, .86)[n // 5 % 3]
+    far, turn = np.where(a % 2, deep, 1) * r, a * np.pi / points + n
+    pics._lay(im, c * .16 if n % 2 else np.minimum(255, c * .3 + 180), pics._shape(106, np.stack([.5 + np.cos(turn) * far, .48 + np.sin(turn) * far], 1)), .95)
+    return im
+
+
+def window(d, box, title, f):
+    """An empty window of a game, drawn by us."""
+    x, y, x1, y1 = box
+    d.rectangle(box, fill=(20, 17, 14), outline=(116, 94, 56), width=2)
+    d.rectangle((x + 5, y + 5, x1 - 5, y1 - 5), outline=(56, 47, 32), width=1)
+    d.rectangle((x + 6, y + 6, x1 - 6, y + 52), fill=(36, 30, 22))
+    d.line((x + 6, y + 52, x1 - 6, y + 52), fill=(116, 94, 56), width=1)
+    d.text(((x + x1) / 2, y + 30), title, font=f, fill=GOLD, anchor='mm')
+
+
+def vault(book):
+    """An open stash tab and the inventory, with things we have drawn ourselves: the program knows them by these pictures, as it knows those of the game by theirs."""
+    names = sorted({name for name, n in (*TAB.values(), *BAG.values()) if isinstance(n, int)})
+    some = prices.PriceBook(book.league, book.when, book.div, book.chaos, [i for i in book.items if i.name in names])
+    art = {name: signed(name, {"Artificer's Orb": 7, 'Essence of the Breach': 3, 'Perfect Charging Rune': 9}.get(name, n)) for n, name in enumerate(names)}
+    for i in some.items:
+        paths.save(icons.file(i.icon), cv2.imencode('.png', art[i.name][:, :, [2, 1, 0, 3]].astype(np.uint8))[1].tobytes())
+    im = Image.fromarray(night(1920, 1080, ((.5, .42, .42, (1., .74, .44), 1.), (.42, .05, .3, (.36, .52, .95), .5)), 9))
+    d, head, less, c = ImageDraw.Draw(im), ImageFont.truetype('pala.ttf', 25), ImageFont.truetype('pala.ttf', 18), ritual.CELL
+    window(d, (4, 6, 664, 868), 'Stash', head)
+    for n, text in enumerate(('Currency', 'Maps', 'Gear', 'Sale', 'Later')):
+        x = 18 + 104 * n
+        d.rectangle((x, 72, x + 98, 104), fill=(70, 54, 28) if not n else (32, 28, 23), outline=(150, 120, 66) if not n else (70, 60, 44))
+        d.text((x + 49, 88), text, font=less, fill=GOLD if not n else (158, 148, 130), anchor='mm')
+    window(d, (1920 - 660, 6, 1916, 868), 'Inventory', head)
+    img = np.asarray(im).copy()
+
+    def lay(a, x, y, ground=(4, 4, 29)):
+        h, w = a.shape[:2]
+        img[y:y + h, x:x + w] = a[:, :, :3] * a[:, :, 3:] / 255 + np.array(ground) * (1 - a[:, :, 3:] / 255)
+    for what, x, y, w, h in (('sword', 40, 80, 116, 230), ('shield', 504, 110, 116, 170), ('helmet', 272, 72, 116, 116), ('coat', 272, 204, 116, 176), ('belt', 212, 392, 236, 62), ('ring', 196, 232, 60, 60), ('ring', 404, 232, 60, 60)):
+        img[y:y + h, 1260 + x:1260 + x + w] = 8, 8, 26
+        wide = 66 if what == 'sword' else w - 12
+        lay(gear(what, wide, h - 12), 1260 + x + (w - wide) // 2, y + 6, (8, 8, 26))
+        cv2.rectangle(img, (1260 + x, y), (1260 + x + w, y + h), (84, 70, 44), 2)
+    counts = []
+    for things, (x0, y0), rows in (TAB, (16.5, 126.8), 12), (BAG, (1920 - 649.2, 589.2), 5):
+        x1, y1 = x0 + 12 * c, y0 + rows * c
+        img[round(y0):round(y1), round(x0):round(x1)] = 10
+        for n in range(13):
+            cv2.line(img, (round(x0 + n * c), round(y0)), (round(x0 + n * c), round(y1)), (56, 47, 33), 1)
+        for n in range(rows + 1):
+            cv2.line(img, (round(x0), round(y0 + n * c)), (round(x1), round(y0 + n * c)), (56, 47, 33), 1)
+        for (a, b), (name, n) in things.items():
+            x, y = x0 + a * c, y0 + b * c
+            if name in art:
+                lay(cv2.resize(art[name].astype(np.float32), (round(c), round(c)), interpolation=cv2.INTER_AREA).clip(0, 255), round(x), round(y))
+                counts.append((x, y, n))
+            else:
+                lay(gear(name, *(round(v * c) - 1 for v in n)), round(x) + 1, round(y) + 1)
+            w, h = (1, 1) if name in art else n
+            cv2.rectangle(img, (round(x), round(y)), (round(x + w * c), round(y + h * c)), (56, 47, 33), 1)
+    img = cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)
+    for x, y, n in counts:
+        count(img, x * W / 1920, y * W / 1920, n)
+    im = Image.fromarray(img)
+    d, key, thai = ImageDraw.Draw(im), ImageFont.truetype('segoeuib.ttf', 26), ImageFont.truetype('LeelawUI.ttf', 21)
+    d.rounded_rectangle((768, 772, 832, 826), 8, fill=(44, 40, 34), outline=GOLD, width=2)
+    d.text((800, 798), 'F6', font=key, fill=(250, 244, 230), anchor='mm')
+    d.text((800, 850), 'กดหนึ่งครั้ง อ่านหนึ่งครั้ง', font=thai, fill=(226, 218, 202), anchor='mm')
+    scanner = scan.Scanner(4)
+    scanner.use(some, ritual.Reader(some))
+    return priced(np.asarray(im).copy(), scanner)
 
 
 ENGLISH = [(812, 300, 'Divine Orb', 'top'), (560, 392, '20x Exalted Orb', 'dear'), (1130, 372, 'Greater Chaos Orb', 'dear'), (930, 470, 'Silk Robe', 'unique'), (420, 540, 'Omen of Whittling', 'top'),
@@ -476,7 +611,7 @@ def copied(book):
     return priced(scene, None, lambda p, size: p.list(rows, (1600, 900), 25., book.div))
 
 
-ALL = 'hero', 'ground', 'copy', 'craft-plan', 'craft-choose', 'craft-advise', 'brain', 'overlay', 'next'
+ALL = 'hero', 'ground', 'copy', 'stash', 'craft-plan', 'craft-choose', 'craft-advise', 'brain', 'overlay', 'next'
 
 
 def main(want):
@@ -488,7 +623,9 @@ def main(want):
         save('ground', priced(labels(night(), ENGLISH), scanner))
     if 'copy' in want:
         save('copy', copied(book))
-    if set(want) - {'ground', 'copy'}:
+    if 'stash' in want:
+        save('stash', vault(book))
+    if set(want) - {'ground', 'copy', 'stash'}:
         windows(want, book)
 
 

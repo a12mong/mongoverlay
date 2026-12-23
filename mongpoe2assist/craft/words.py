@@ -82,7 +82,7 @@ class Teller:
         if l.stage != 'normal':
             parts.append('มี ' + self.wants(l.have) if l.have else 'ยังไม่มี mod ที่ต้องการ')
             if l.low:
-                parts.append('tier ต่ำไปหรือกลุ่มชนกัน: ' + ', '.join(self.plan.wants[i].mod.name(self.thai) for i in l.low))
+                parts.append('tier ต่ำไปหรือกลุ่มชนกัน: ' + ', '.join(self.plan.wants[i].mod.name(self.thai) + f' [{self.plan.wants[i].mod.affix}]' * (self.plan.wants[i].mod.text in self.twins) for i in l.low))
             other = [f'{side} {n}' for side, n in zip(SIDES, l.others) if n]
             if other:
                 parts.append('mod อื่น ' + ' '.join(other))
@@ -113,9 +113,9 @@ class Teller:
             out.append((f' กดใช้ของราว {often(p.clicks)} ครั้ง' + ('' if p.keeps else f' โอกาสที่ชิ้นนี้ไปถึงปลายทาง {percent(p.luck)} ถ้าไม่ถึง ต้นทุนนี้รวมการเริ่มใหม่จากฐานขาวแล้ว') + '\n', 'plain'))
         if abs(p.costs[1] - p.costs[0]) > .02 * p.costs[0]:
             out.append((f'ถ้าคิดด้วยน้ำหนักของ {SITE_NAMES[1]} จะเป็น {m(p.costs[1])} (ตัวเลขข้างบนใช้ {SITE_NAMES[0]})\n', 'warn'))
-        if p.spread > .05 * p.cost:
+        if p.spread > .05 * p.cost and not p.risky:         # what ends without that modifier is no success
             out.append((f'มีงบ {m(p.budget(.5))} สำเร็จราวครึ่งหนึ่ง มีงบ {m(p.budget(.9))} สำเร็จราว 9 ใน 10\n', 'plain'))
-        if self.buy and (self.buy < p.cost or not p.aside):         # with a step left out nobody knows whether it is cheaper than buying
+        if self.buy and (self.buy < p.cost or not p.aside and not p.risky):         # with a step left out nobody knows whether it is cheaper than buying
             out.append((f'ซื้อของที่เสร็จแล้วราคา {m(self.buy)} ถูกกว่าคราฟเองโดยเฉลี่ย ซื้อเลยดีกว่า\n', 'warn') if self.buy < p.cost else
                        (f'ถูกกว่าซื้อของที่เสร็จแล้วราคา {m(self.buy)} อยู่ {m(self.buy - p.cost)} โดยเฉลี่ย\n', 'gold'))
         if p.aside:
@@ -142,9 +142,9 @@ class Teller:
             return f'ยังไม่พบทางทำต่อที่ไม่เสี่ยงเสีย {self.wants(p.only)}' if p.only else 'ทิ้งชิ้นนี้ เริ่มจากฐานขาวถูกกว่า'
         if p.now is True:
             return 'ครบตามที่ต้องการแล้ว'
-        step = next((s for s in p.steps if s.act == p.now), None)
+        step = next((s._replace(chances=(p.hope,) * 2) for s in p.steps if s.act == p.now), None)          # the step itself tells the average of all items it is used on
         first, *omens = p.now.uses          # an omen has to be there before the orb is used
-        return f'ขั้นต่อไป: {" + ".join(omens) + " ก่อน แล้วใช้ " if omens else ""}{first}' + (' · เติมช่องไว้ก่อน' if step and self.fills(step) else f' · โอกาส {self.chance(step)}' if step else '') + f' · {self.money(p.now.cost)}'
+        return f'ขั้นต่อไป: {" + ".join(omens) + " ก่อน แล้วใช้ " if omens else ""}{first}' + (' · เติมช่องไว้ก่อน' if step and self.fills(step) else f' · โอกาส {self.chance(step)}' if step else '') + f' · {self.money(p.now.cost)}' + (f' · แผนนี้เสี่ยงเสีย {self.wants(p.only)}' if p.risky else '')
 
     @staticmethod
     def fills(s):
@@ -226,8 +226,9 @@ class Teller:
             total = sum(c.share for c in lost)
             out.append(('ทิ้งไอเทมแล้วเริ่มใหม่ทันทีเมื่อเป็นแบบนี้ เติมต่อแพงกว่าซื้อฐานใหม่\n', 'plain'))
             out += [(f'• {self.look(c.look)} ({percent(c.share / total)} ของครั้งที่ทิ้ง)\n', 'plain') for c in lost[:AGAIN]]
-            if len(lost) > AGAIN:
-                out.append((f'และอีก {len(lost) - AGAIN} แบบ แบบไหนไม่มีในตาราง "ถ้าไอเทมเป็นแบบนี้ ให้ทำสิ่งนี้" ให้ทิ้งเช่นกัน\n', 'plain'))
+            if len(lost) > AGAIN:           # what is in neither table is only worth nothing when the other one is complete
+                out.append((f'และอีก {len(lost) - AGAIN} แบบ ' + ('กด Ctrl+C ที่ไอเทมในเกม โปรแกรมจะบอกว่าควรทำต่อหรือทิ้ง' if len(self._listed()) > CASES else
+                                                               f'แบบไหนไม่มีในตาราง "ถ้าไอเทมเป็นแบบนี้ ให้ทำสิ่งนี้"{" และไม่ใช่แบบตอนเริ่ม" * bool(p.start)} ให้ทิ้งเช่นกัน') + '\n', 'plain'))
         else:
             out.append(('แผนนี้ไม่ต้องทิ้งไอเทมระหว่างทาง\n', 'plain'))
         if not p.keeps:
@@ -240,8 +241,12 @@ class Teller:
             out.append((f'ตั้งงบไว้ก่อนเริ่ม ถ้าใช้ถึง {self.money(p.budget(.9))} แล้วยังไม่ได้ แปลว่าดวงไม่ดี ครั้งต่อไปโอกาสก็ยังเท่าเดิม\n', 'plain'))
         return out
 
+    def _listed(self):
+        """The conditions in which something is to be done, but not the one it begins with."""
+        return [c for c in self.plan.cases if c.act is not None and c.look.stage != 'normal' and c.look != self.plan.start]
+
     def cases(self):
-        all_ = [c for c in self.plan.cases if c.act is not None and c.look.stage != 'normal' and c.look != self.plan.start]
+        all_ = self._listed()
         rows = all_[:CASES]
         return [('\nถ้าไอเทมเป็นแบบนี้ ให้ทำสิ่งนี้\n', 'head')] * bool(rows) + [(f'• {self.look(c.look)} → {" + ".join(c.act.uses)}\n', 'plain') for c in rows] + \
             [(f'ยังมีอีก {len(all_) - len(rows)} แบบที่เจอไม่บ่อย ถ้าเจอแบบที่ไม่มีในนี้ กด Ctrl+C ที่ไอเทมในเกม จะได้แผนต่อจากชิ้นนั้น\n', 'dim')] * (len(all_) > len(rows))

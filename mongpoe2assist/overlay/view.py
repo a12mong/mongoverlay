@@ -17,6 +17,8 @@ ROUND = .995                        # what is shown as '1 ex' passes a limit of 
 PLATES = ('#1b1a18', '#8f8a80', '#3a3732'), ('#16120b', '#f3e6c4', '#7d6838'), ('#ffcf3f', '#1a1200', '#fff3c4'), ('#e4201b', '#ffffff', '#ffe1df')
 TEXT = .0145                        # height of letters in window heights
 LIST = 8                            # rows of the list of finds
+SIDES = {'tab': 'คลัง', 'bag': 'กระเป๋า'}
+TINY = .035                         # cells narrower than this part of the window's height have no room for a price
 TOUCH = .05                         # part of a price that may lie on other text: no reason yet to put it elsewhere
 EX_STYLE, NO_ACTIVATE, LAYERED, TRANSPARENT, TOOL = -20, 0x08000000, 0x80000, 0x20, 0x80
 
@@ -46,7 +48,9 @@ def arrange(tags, text, size, measure, px):
         x, y, w, h = t.box
         wide, mid, small = measure(t.text) + 2 * pad, y + (h - high) / 2, px
         beside = x + w + 3, mid, wide, high
-        if t.place == 'cell':
+        if t.place == 'cell' and w < TINY * size[1]:
+            spots = [(max(2, x + (w - wide) / 2), y + h + 1, wide, high)]
+        elif t.place == 'cell':
             if wide > w - 2:        # stay inside the cell: the price next door must stay readable
                 small = max(8, int(px * (w - 2) / wide))
                 wide = min(wide, w - 2)
@@ -90,6 +94,24 @@ def finds(tags, least, hidden=(), lowest=0.):
     return [(r[0].text, (f'{r[0].count}x ' if r[0].count > 1 else '') + r[0].name + (f'  ({len(r)} กอง)' if len(r) > 1 else ''), r[0].worth) for r in top]
 
 
+def certain(tag):
+    """Was it read without a doubt what this is and how many there are?"""
+    return not {'≤', '?'} & set(tag.text)
+
+
+def total(tags, money):
+    """One line with the worth of the open stash tab and of the inventory, '' when nothing lies there. `money`: text for a worth.
+    What varies from piece to piece has a sum of its own, and what is in doubt is left out."""
+    out = []
+    for side, name in SIDES.items():
+        exact, rough = ([t.worth for t in tags if t.side == side and certain(t) and (t.text[0] == '~') == some] for some in (False, True))
+        parts = [money(sum(exact))] * bool(exact) + [f'Unique/Tablet ~{money(sum(rough))}'] * bool(rough)
+        if parts:
+            out.append(f'{name} {" + ".join(parts)}')
+    lost = sum(bool(t.side) and not certain(t) for t in tags)
+    return ' · '.join(out + [f'ไม่รวม {lost} กองที่อ่านไม่ชัด'] * bool(lost))
+
+
 class Painter:
     """Draws on a canvas that shows the game's window, `size` px big."""
 
@@ -97,6 +119,7 @@ class Painter:
         self.canvas = canvas
         self.fonts, self.busy = {}, []
         self.cells, self.here = [], None        # (box, name of its tag) of each cell with an item, and the one under the pointer
+        self.placed, self.shut, self.tiny = {}, set(), set()        # name: (what it is for, where it stands) of all tags; the names of those that lie under other windows; those only seen under the pointer
 
     def font(self, px, text=''):
         thai = any('\u0e00' <= c <= '\u0e7f' for c in text)
@@ -116,36 +139,65 @@ class Painter:
     def tags(self, look, size, least, shine, div, names=False):
         """Prices at the things they belong to. `names`: with the name that was read, where there is room for it: beside the rows of the Expedition."""
         px = max(11, round(TEXT * size[1]))
-        shown = [t for t in look.tags if t.place != 'label' or t.worth >= ROUND * least]
+        # many cheap things of a kind may be worth something: when nobody knows how many there are, that has to be seen
+        shown = [t for t in look.tags if t.place != 'label' and not t.side or t.worth >= ROUND * least or t.side and not t.count]
         if names and look.kind == 'runeshape':
-            shown = [t._replace(text=f'{t.text}  {t.name}') for t in shown]
+            shown = [t if t.side else t._replace(text=f'{t.text}  {t.name}') for t in shown]
+        rows = [t for t in shown if not t.side] if look.kind == 'runeshape' else []
         # a row whose number could not be read may be the dearest one: then none is marked
-        best = max(t.worth for t in shown) if look.kind == 'runeshape' and sum(t.worth > 0 for t in shown) > 1 and all(t.count for t in shown) else 0
-        small = max(10, round(.85 * px)) if look.kind == 'ritual' else px
-        self.busy, self.cells, self.here = list(look.text), [], None
-        for n, (t, box, high) in enumerate(arrange(shown, look.text, size, lambda text: self.width(text, small), small)):
+        best = max(t.worth for t in rows) if sum(t.worth > 0 for t in rows) > 1 and all(t.count for t in rows) else 0
+        top = {side: max((t.worth for t in shown if t.side == side and certain(t)), default=0) for side in SIDES}          # the dearest of each side
+        small = max(10, round(.85 * px))
+        self.busy, self.cells, self.here, self.placed, self.shut, self.tiny = list(look.text), [], None, {}, set(), set()
+        groups = ([t for t in shown if t.place == 'cell'], small), ([t for t in shown if t.place != 'cell'], px)
+        placed = [p for some, high in groups for p in arrange(some, look.text, size, lambda text: self.width(text, high), high)]
+        for n, (t, box, high) in enumerate(placed):
             self.busy += [t.box, box]
             group = 'tag', f'tag{n}'
+            self.placed[group[1]] = t, box
             if t.place == 'cell':
                 self.cells.append((t.box, group[1]))
             style = level(t.worth, shine, div) if t.level is None else t.level
-            if best and t.worth == best:
+            first = t.side and certain(t) and t.worth == top[t.side]
+            if best and t.worth == best and not t.side or first:
                 style = max(style, 2)       # one row can be chosen: the dearest stands out even when it is cheap
-            if style > 1 and t.place in ('label', 'cell'):
+            tiny = t.place == 'cell' and t.box[2] < TINY * size[1]
+            if first or style > 1 and t.place in ('label', 'cell') and (tiny or not t.side):
                 x, y, w, h = t.box
-                self.canvas.create_rectangle(x - 2, y - 2, x + w + 2, y + h + 2, outline=PLATES[style][0], width=3, tags=group)
+                around = ('tag', group[1] + 'f') if tiny else group
+                self.placed[around[1]] = t, t.box if tiny else box
+                self.canvas.create_rectangle(x - 2, y - 2, x + w + 2, y + h + 2, outline=PLATES[style][0], width=2 if tiny else 3, tags=around)
             self.plate(box, t.text, style, high, group)
-        if look.kind == 'ritual':
-            self.cells += [(b, 'none') for b in look.text]          # items without a price have a tooltip, too
+            if tiny:
+                self.tiny.add(group[1])
+                self.canvas.itemconfigure(group[1], state='hidden')
+        self.cells += [(b, 'none') for b in (*(look.text if look.kind == 'ritual' else ()), *look.cells)]          # items without a price have a tooltip, too
 
     def aside(self, x, y):
-        """The pointer is at x, y. On an item in a cell the game shows a tooltip over the other cells: then only the price of that item stays."""
+        """The pointer is at x, y. On an item in a cell the game shows a tooltip over the other cells: then only the price of that item stays, and what does not stand in a cell."""
         here = next((name for (cx, cy, w, h), name in self.cells if cx <= x < cx + w and cy <= y < cy + h), None)
         if here != self.here:
             self.here = here
-            self.canvas.itemconfigure('tag', state='hidden' if here else 'normal')
-            if here:
-                self.canvas.itemconfigure(here, state='normal')
+            self._show()
+
+    def cover(self, others):
+        """Other windows lie over the game in these boxes: no price of ours may stand there."""
+        shut = {name for name, (_, box) in self.placed.items() if under(box, others)}
+        if shut != self.shut:
+            self.shut = shut
+            self._show()
+
+    def _show(self):
+        for name, (t, _) in self.placed.items():
+            there = self.here == name or name not in self.tiny and (self.here is None or not t or t.place != 'cell')
+            self.canvas.itemconfigure(name, state='normal' if there and name not in self.shut else 'hidden')
+
+    def drop(self, tags):
+        """Take away what is written at these."""
+        boxes = {t.box for t in tags}
+        for name in [name for name, (t, _) in self.placed.items() if t and t.box in boxes]:
+            self.canvas.delete(name)
+            del self.placed[name]
 
     def list(self, rows, size, shine, div):
         """The finds of the last look at the left edge: still there when the labels have moved on."""
@@ -158,6 +210,17 @@ class Painter:
             self.plate((x + left, y, self.width(name, px) + round(.8 * px), high), name, 1, px, 'list', 'w')
             y += high + 2
 
+    def total(self, tags, size, money):
+        """The line of total(): under the stash tab, or under the inventory when that alone is open."""
+        text, px = total(tags, money), max(11, round(TEXT * size[1]))
+        if text:
+            x = .045 * size[1] if any(t.side == 'tab' for t in tags) else size[0] - .47 * size[1]
+            y = .745 if any(t.side == 'tab' for t in tags) else .795
+            wide = self.width(text, px) + round(.8 * px)
+            box = round(min(x, size[0] - wide - 2)), round(y * size[1]), wide, round(1.6 * px)
+            self.placed['total'] = None, box
+            self.plate(box, text, 1, px, 'total', 'w')
+
     def note(self, text, size):
         """One line of feedback where the list would be."""
         px = max(11, round(TEXT * size[1]))
@@ -165,8 +228,12 @@ class Painter:
 
     def wipe(self, group='all'):
         self.canvas.delete(group)
-        if group != 'list':
-            self.cells = []
+        if group == 'total':
+            self.placed.pop(group, None)
+            self.shut.discard(group)
+        elif group != 'list':
+            self.canvas.delete('total')
+            self.cells, self.placed, self.shut = [], {}, set()
 
     @property
     def empty(self):
@@ -189,6 +256,7 @@ class Overlay(Painter):
         style = user32.GetWindowLongPtrW(self.hwnd, EX_STYLE)
         user32.SetWindowLongPtrW(self.hwnd, EX_STYLE, style | NO_ACTIVATE | LAYERED | TRANSPARENT | TOOL)
         self.shown = None
+        self.away = False           # hidden although there are prices, because other windows lie over all of them
 
     def over(self, window):
         """Show what was drawn over the game's window, on top of everything, without taking the focus from the game."""
@@ -196,7 +264,15 @@ class Overlay(Painter):
             return self.hide()
         self.top.update_idletasks()
         user32.SetWindowPos(self.hwnd, wintypes.HWND(-1), *window[1:], 0x10 | 0x40)         # topmost; no activation, show
-        self.shown = window
+        self.shown, self.away = window, False
+
+    def cover(self, others):
+        """The window itself goes, too, when no price is left to be seen: even an empty one costs frames."""
+        super().cover(others)
+        away = bool(self.placed) and self.shut >= set(self.placed) and not self.canvas.find_withtag('list')
+        if self.shown and away != self.away:
+            user32.ShowWindow(self.hwnd, 0 if away else 8)          # 8: shown without activation
+            self.away = away
 
     def hide(self):
         if self.shown:

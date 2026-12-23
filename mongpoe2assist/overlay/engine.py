@@ -14,6 +14,7 @@ for the thread that draws:
     black   the picture was empty: true Fullscreen mode
     copied  the text the player has copied in the game; None: nothing was copied; '': another program has the clipboard
     ready   other prices are in use: PriceBook, or None when there are none
+    click   a Click while there are prices that outlast it
     error   a text
 """
 import math
@@ -31,7 +32,9 @@ from .scan import KINDS, Scanner
 LABELS = .16            # s after the highlight key until the game has put up all labels
 GONE = .05              # s until Windows has taken our own tags off the screen
 GO, ROLL = 1.5, .6      # s the view may go on moving after a click on the ground and after a roll
+FRONT = .3              # s the game may take to come to the front after a click on it
 COPIED = .6             # s the game has to put something on the clipboard
+TURN = 0x25, 0x26, 0x27, 0x28, *map(ord, 'CGIPU')       # the arrows may open the next stash tab, and these are the game's usual keys for the inventory and for what would lie over it: no price may stay behind
 ANYWHERE = {*(f'f{n}' for n in range(1, 13)), 'insert', 'pause', 'scrolllock'}          # keys that may be pressed while another program is in front: Alt and letters mean something there
 
 
@@ -44,6 +47,15 @@ class Seen(NamedTuple):
     behind: bool = False    # another program was in front
 
 
+class Click(NamedTuple):
+    """A mouse button went down in the game's window, or its wheel was turned."""
+    when: float             # time.perf_counter()
+    x: int                  # px of the window
+    y: int
+    ctrl: bool
+    wheel: bool
+
+
 class Engine:
     def __init__(self, settings, news, threads=4):
         self.settings, self.news, self.threads = settings, news, threads
@@ -54,6 +66,8 @@ class Engine:
         self.busy = False           # a picture is being taken or read
         self.began = 0.             # time.perf_counter() when that started
         self.shown = False          # set to True while there are tags on the screen
+        self.keeps = ''             # and to the kind of window they belong to while a click takes away only some of them, see stash.after()
+        self.clicked = -math.inf    # time.perf_counter() of the last click that has not been told yet
         self.styles = '', 0., lootfilter.Styles()
         self.steps = (), None       # what game.steps() says
         self.keys = False
@@ -99,7 +113,7 @@ class Engine:
 
     def _watch(self):
         """Keys are asked about, not hooked: nothing the player presses is held up, and no other keys are looked at."""
-        held, wheel, pads, needed, walked = None, None, screen.Pads(), 0., -math.inf
+        held, wheel, pads, needed, walked, copies = None, None, screen.Pads(), 0., -math.inf, False
         while not self.over.wait(.012):
             now, down = time.perf_counter(), {k for k in {self.settings.key, self.settings.key2} if k in screen.KEYS and screen.down(screen.KEYS[k])}
             ctrl = screen.down(screen.KEYS['ctrl'])         # with it Alt and C are the game's copy keys, Ctrl+C and Ctrl+Alt+C, and no look at the screen
@@ -120,7 +134,16 @@ class Engine:
             elif wheel and now - needed > 1:
                 wheel = wheel.close()
             steps, walks = self.steps
-            used = any(map(screen.down, (*screen.MOVE, *steps))) or wheel and (wheel.turned() or pads.used())
+            turned, pushed = wheel and wheel.turned(), wheel and pads.used()
+            used = any(map(screen.down, (*screen.MOVE[bool(self.keeps):], *steps))) or pushed
+            if self.keeps:          # then neither click nor wheel is a step
+                c = screen.down(screen.KEYS['c'])
+                ctrl = ctrl or screen.down(screen.KEYS['ctrl'])         # after click and C: it goes down before them, but perhaps not before this round
+                self._mouse(now, wheel, turned, ctrl)
+                copies = c and (copies or ctrl)         # until it is up again: Ctrl may be let go first
+                used = used or any(screen.down(k) for k in TURN if not (copies and k == screen.KEYS['c']))
+            else:
+                copies, self.clicked, used = False, -math.inf, used or turned
             if not used or not screen.in_front(screen.game()):          # what is typed into another program moves nothing in the game
                 continue
             self.moved = now
@@ -132,6 +155,23 @@ class Engine:
             # a click is a way to go, but an attack for those who walk with the keys, unless they have just seen prices and go to pick something up
             if screen.down(screen.CLICK) and (self.shown or not (now - walked < 30 if walks is None else walks)):
                 self.rolls = max(self.rolls, now + GO)
+
+    def _mouse(self, now, wheel, turned, ctrl):
+        """While there are prices that outlast a click it is told where the mouse was used. What that means for them is known to stash.after()."""
+        self.clicked = now if wheel and wheel.clicked else self.clicked
+        window, pressed = screen.game(), now - self.clicked < FRONT
+        if not window or not (turned or pressed):
+            return
+        x, y = (a - b for a, b in zip(screen.pointer(), window[1:3]))
+        # Windows hands click and wheel to what lies under the pointer, whichever program is in front
+        if not (0 <= x < window.w and 0 <= y < window.h) or any(a <= x < a + w and b <= y < b + h for a, b, w, h in screen.over(window)):
+            self.clicked = -math.inf
+            return
+        if turned:
+            self.news.put(('click', Click(now, x, y, ctrl, True)))
+        if pressed and screen.in_front(window):         # else it brings the game to the front, and counts there
+            self.clicked = -math.inf
+            self.news.put(('click', Click(now, x, y, ctrl, False)))
 
     def _copy_key(self, now, ctrl):
         """One press of the game's copy key is one look at the clipboard. The key reaches the game untouched; until the game is done only the number of changes is asked for, which Windows counts."""
@@ -215,8 +255,9 @@ class Engine:
         if not there(screen.game()):
             return
         time.sleep(max(0., due - GONE - time.perf_counter()))
-        # Ctrl has followed Alt: this is going to be Ctrl+Alt+C. What stands on the screen stays: when this look had to wait for another one, that may be the answer already
-        if self.both >= alt:
+        # Ctrl has followed Alt: this is going to be Ctrl+Alt+C. What stands on the screen stays: when this look had to wait for another one, that may be the answer already.
+        # And it stays when it was Alt+Tab, and another program is in front by now
+        if self.both >= alt or not there(screen.game()):
             return
         self.cleared.clear()
         self.news.put(('clear', None))
@@ -235,5 +276,5 @@ class Engine:
         s = self.settings
         look = scanner.look(img, [k for k in KINDS if getattr(s, k)], s.unit)
         took = time.perf_counter() - when
-        still = self.moved < when and (look.kind != 'ground' or self.rolls < when)
+        still = self.moved < when and (self.rolls < when or not (look.kind == 'ground' or any(t.place in ('label', 'title') for t in look.tags)))
         self.news.put(('seen', Seen(window, look, when, took, still, behind)))

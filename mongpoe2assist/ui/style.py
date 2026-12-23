@@ -11,6 +11,8 @@ from tkinter import ttk
 import cv2
 import numpy as np
 
+from ..core import paths
+
 BACK, PANEL, RAISED, WELL, FIELD = '#11100e', '#1a1815', '#26221b', '#0b0a09', '#2b261e'
 LINE, EDGE, INK, DIM, VALUE = '#2d2922', '#4a4234', '#e4ddd0', '#a39a8a', '#fffaf0'
 GOLD, BRASS, DARK = '#d8b674', '#8d7546', '#1c1403'           # DARK: letters on gold
@@ -40,6 +42,7 @@ def dark(top):
     """The title bar goes with the rest of the window. Windows takes note of that only before it shows a window, so one with nothing in it is shown for a moment where nobody can see it.
     Afterwards the window is hidden: it still needs a place, and deiconify(). Windows before version 2004 has no dark title bar."""
     top.geometry('1x1+-32000+-32000')
+    top.iconbitmap(str(paths.asset('icon.ico')))            # the one for all windows does not reach those after the first
     top.update_idletasks()
     on = ctypes.c_int(1)
     ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.windll.user32.GetParent(top.winfo_id()), DARK_TITLE, ctypes.byref(on), 4)

@@ -36,6 +36,7 @@ FIRST_NOTE = ('1. ในเกม ชี้ที่ไอเทมแล้ว�
               'หรือแคปเฉพาะกรอบไอเทมด้วย Win+Shift+S แล้วกด Ctrl+V ที่นี่\n'
               'กด Alt ค้างจะเห็น item level และ tier ทำให้อ่านแม่นขึ้น')
 NEXT_NOTE = 'ทำแต่ละขั้นแล้วกด Ctrl+C ที่ชิ้นนั้นในเกม ขั้นต่อไปจะขึ้นบนเกม'
+OLD_NOTE = 'การ์ดเปลี่ยนไปแล้ว แผนข้างล่างเป็นของเดิม กด "วางแผน" อีกครั้ง'
 CARDS = 20                      # so many cards can be had back
 Card = namedtuple('Card', 'gear going item lines riddles plans tellers asked holds mine rarity exact fields')
 
@@ -60,6 +61,7 @@ class Line:
         self.mod, self.level, self.need, self.sure = mod, level, need, sure
         self.was = (mod, level) if own else None            # what the item has there; None: it is still to come
         self.mark = mark                                    # one of MARKS, or ''
+        self.off = False                                    # taken off the card while only an item like it was wanted: the player's own has it all the same
 
     @property
     def tier(self):
@@ -89,6 +91,7 @@ class Page:
         self.lines, self.riddles = [], []       # [Line], [Riddle]
         self.plans, self.tellers, self.reach = None, {}, []
         self.asked = None                       # what the plans on this card were asked for with, see App.craft_plan()
+        self.made = None                        # the same for those that are there: what was asked last may still be worked out, be refused or come too late
         self.waits = None                       # the Plans for which the one that never gives the item up is being worked out
         self.holds = False                      # has the player chosen the plan that never gives the item up? Then he gets that one after each step, too
         self.again = False                      # did the last item come as the one that is being made?
@@ -183,7 +186,7 @@ class Page:
             self.kind.pack_forget()
         parts = []              # (what it shows, how it is made)
         for side, room in zip(SIDES, self.gear_.base.room if self.gear_ else ()):
-            some = [l for l in self.lines if l.mod.affix == side]
+            some = [l for l in self.lines if l.mod.affix == side and (mine or l.need or not l.off)]
             needed = sum(l.need for l in some)
             parts.append((('head', side, needed, room), lambda side=side, needed=needed, room=room: self._head(side, needed, room)))
             parts += [((id(l), l.mod, l.level, l.need, l.sure, l.mark, l.was, thai, mine), lambda l=l: self._line(l, thai, mine)) for l in some]
@@ -203,6 +206,17 @@ class Page:
                 f.pack(fill='x', pady=(self.look.px(5 if what[0] == 'head' else 2), 0), **({'after': last} if last else {'before': there[0]} if there else {}))
             last = f
         self.rows.update_idletasks()            # all of it finds its place before it is drawn: else the whole page is drawn again for each part that moves
+        if self._old():
+            self.say(OLD_NOTE)
+        elif self.line.cget('text') == OLD_NOTE:
+            self.say('แผนข้างล่างตรงกับการ์ดแล้ว', 'ok')
+
+    def _old(self):
+        """Is the plan below for something else than what the card says now?"""
+        if not (self.plans and self.made):
+            return False
+        _, level, wants, *_, hand, exact = self.made[3]
+        return (int(self._number(self.level)), self.wants(), self.hand(), self.exact.get()) != (level, wants, hand, exact)
 
     def _head(self, side, needed, room):
         px = self.look.px
@@ -273,9 +287,9 @@ class Page:
 
     def _drop(self, l):
         """Off the card. What is on the item in hand is only not needed any more: the plan has to know that it is there."""
-        if self.mine.get() and l.was:
+        if l.was:
             l.mod, l.level = l.was
-            l.need = False
+            l.need, l.off = False, not self.mine.get()
         else:
             self.lines.remove(l)
         self._draw()
@@ -307,7 +321,7 @@ class Page:
         self.reach = [r for r in reach(self.gear_, int(self._number(self.level)) or 100, others) if r.mod.affix == side]
         normal = {(r.mod.affix, r.mod.text) for r in self.reach if r.mod.kind == 'normal'}
         self.reach = sorted((r for r in self.reach if r.mod.kind == 'normal' or (r.mod.affix, r.mod.text) not in normal), key=lambda r: (not r.free, r.mod.kind != 'normal', -self._stars(r.mod), -r.chance, r.mod.text))
-        self.asked, self.deep = None, 0
+        self.typed, self.deep = None, 0
         self._found(max(self.card.master.winfo_width(), px(300)) - 2 * px(10))
         self.found.bind('<Configure>', lambda e: e.width != self.broad and self._found(e.width))
         old.destroy()
@@ -332,11 +346,11 @@ class Page:
     def _found(self, wide=0, new=False):
         """The list as one picture: much faster than hundreds of labels. wide: how much room there is; new: something else was typed."""
         text = self.find.get()
-        if new and text == self.asked:
+        if new and text == self.typed:
             return
         if new:
             self.wider, self.chosen = False, None
-        self.asked, self.broad = text, wide or self.broad
+        self.typed, self.broad = text, wide or self.broad
         px, thai, c, w = self.look.px, self.is_thai, self.found, self.broad
         c.delete('all')
         self.hot, self.at = {}, ''
@@ -433,7 +447,7 @@ class Page:
         low.pack(fill='x', pady=(px(7), 0))
         self.go = ttk.Button(low, text='วางแผน', style='Gold.TButton', command=self._go)
         self.go.pack(side='left')
-        Tick(low, text='ไม่เอา mod อื่นปน', variable=self.exact).pack(side='left', padx=(px(12), 0))
+        Tick(low, text='ไม่เอา mod อื่นปน', variable=self.exact, command=self._draw).pack(side='left', padx=(px(12), 0))
         ttk.Button(low, text='ดึงข้อมูล mod ใหม่', style='Small.TButton', command=lambda: self.gear_ and self.on.craft_fresh(self.gear_.base.name)).pack(side='right')
 
     def _field(self, parent, column, text, value, what):
@@ -535,7 +549,9 @@ class Page:
             box = (self.cost, self.buy)[prices.index(None)]
             box.focus_set()
             return self.say(f'อ่านราคา "{box.get()}" ไม่ออก ใส่เป็นตัวเลข เช่น 5 หรือ 2 div', 'bad')
-        return self.on.craft_plan(self.gear_, level, self.wants(), *prices, hand, self.exact.get())
+        asked = self.on.craft_plan(self.gear_, level, self.wants(), *prices, hand, self.exact.get())
+        self.going = self.going or bool(asked)          # from now on it is the one that is being made: when its plan is ready something else may be on the card
+        return asked
 
     # told by the program
 
@@ -548,7 +564,7 @@ class Page:
 
     def _all(self):
         """Everything there is on the page."""
-        return Card(self.gear_, self.going, self.item, self.lines, self.riddles, self.plans, self.tellers, self.asked, self.holds, self.mine.get(), self.rarity.get(), self.exact.get(), [box.get() for box in (self.level, self.buy, self.cost)])
+        return Card(self.gear_, self.going, self.item, self.lines, self.riddles, self.plans, self.tellers, self.made, self.holds, self.mine.get(), self.rarity.get(), self.exact.get(), [box.get() for box in (self.level, self.buy, self.cost)])
 
     def _put(self, *texts):
         """New texts for the first fields: item level, price of a finished item, price of a white base."""
@@ -572,7 +588,7 @@ class Page:
         if not self.cards:
             self.last.pack_forget()
         self.gear_, _, self.item, self.lines, self.riddles, self.plans, self.tellers, self.asked, self.holds, *_ = now
-        self.going = bool(self.plans)
+        self.going, self.made = now.going or bool(self.plans), self.asked
         self._close()
         self.mine.set(now.mine)
         self.rarity.set(now.rarity)
@@ -586,7 +602,7 @@ class Page:
         else:
             self._advise()
         self.sheet.top()
-        self.say(f'กลับมาที่ {self.gear_.base.name}', 'ok')
+        self.say(*(OLD_NOTE,) if self._old() else (f'กลับมาที่ {self.gear_.base.name}', 'ok'))
 
     def crafts(self, base):
         """Is an item of this base type being worked on? Then the next one that comes is that one after a step. The price of others may have been asked for in between."""
@@ -631,7 +647,7 @@ class Page:
             mod = next((m for m in gear.mods if (m.affix, m.text, m.by) == (l.mod.affix, l.mod.text, l.mod.by)), None)
             if mod and any(t.level == l.level for t in mod.tiers):
                 new = Line(mod, l.level, l.need, l.sure, mark=l.mark)
-                new.was = l.was
+                new.was, new.off = l.was, l.off
                 self.lines.append(new)
         self._title()
         self._draw()
@@ -644,7 +660,7 @@ class Page:
 
     def show_item(self, item, gear):
         """What was read: the player looks it over before anything is worked out."""
-        self.waits = None           # what was being worked out is dropped when something new comes, see Bench.text()
+        self.waits = None
         if not item.base:
             self.item = item
             return self.say('ไม่พบไอเทมในภาพนี้ แคปให้เห็นกรอบไอเทมทั้งกรอบ หรือเลือกฐานเอง', 'bad')
@@ -652,7 +668,7 @@ class Page:
         for f in item.mods:
             mod = f.mod if f.mod.kind in ('normal', 'desecrated') else next((m for m in gear.mods if m.kind == 'normal' and (m.affix, m.text) == (f.mod.affix, f.mod.text) and any(t.level == f.level for t in m.tiers)), f.mod)        # the same one by way of an essence
             mark = getattr(f, 'mark', '')
-            lines.append(Line(mod, f.level, True, f.sure, True, mark if mark in MARKS else 'desecrated' if mod.kind == 'desecrated' else ''))
+            lines.append(Line(mod, f.level, True, f.sure, True, mark if mark in (*MARKS, 'crafted') else 'desecrated' if mod.kind == 'desecrated' else ''))
         goal = [l for l in self.lines if l.need] if self.going and self.gear_.base.name == item.base and not item.state else []
         if not (goal and self.mine.get()):
             self._keep()
@@ -764,25 +780,28 @@ class Page:
     def _aim(self, wants):
         """These modifiers are wanted now. What the player's own item has stays on the card."""
         goal, there = [Line(w.mod, w.level) for w in wants], []
-        for l in self.lines if self.mine.get() else ():
+        for l in self.lines:
             if l.was:
                 own = Line(*l.was, mark=l.mark)
                 own.was = l.was
                 there.append(own)
         self.lines = self._goes_on(goal, there)
+        for l in self.lines:
+            l.off = not (l.need or self.mine.get())
         self._draw()
         self.sheet.top()
         self.say('ใส่ชุดนี้บนการ์ดแล้ว ปรับได้ตามใจ แล้วกด "วางแผน"', 'ok')
 
     def show_plans(self, plans, tell):
         """plans: plan.Plans; tell(plan) gives the Teller for one of them."""
-        self.plans, self.going, self.waits = plans, True, None
+        self.plans, self.made, self.going, self.waits = plans, self.asked, True, None
         self.tellers = {way: tell(getattr(plans, way)) for way, _ in WAYS if getattr(plans, way)}
         self.way = tk.StringVar(self.page, 'keep' if self.holds and plans.keep else plans.best())
-        best = getattr(plans, self.way.get())
-        self.say(f'แผนของ {best.base} ต้นทุนเฉลี่ย {self.tellers[self.way.get()].money(best.cost)}' + (' · ทำต่อจากชิ้นเดิม ถ้าเป็นชิ้นอื่น กด "เริ่มใหม่" แล้ววางอีกครั้ง' if self.again else ''), 'ok')
+        self.say(self._cost() + (' · ทำต่อจากชิ้นเดิม ถ้าเป็นชิ้นอื่น กด "เริ่มใหม่" แล้ววางอีกครั้ง' if self.again else ''), 'ok')
         self.again = False
         self._show()
+        if self._old():             # it was changed while the plan was worked out
+            self.say(OLD_NOTE)
 
     def show_keep(self, plan, tell):
         """The plan that never gives the item up; None when there is none."""
@@ -792,6 +811,8 @@ class Page:
             self.way.set('keep')
         self._show()
         self.say(f'แผนที่ไม่ทิ้งชิ้นนี้เลย ต้นทุนเฉลี่ย {self.tellers["keep"].money(plan.cost)}' if plan else 'ทำชิ้นนี้ให้เป็นแบบนั้นโดยไม่ทิ้งเลยไม่ได้ หรือแพงจนไม่มีใครทำ', 'ok' if plan else 'wait')
+        if self._old():
+            self.say(OLD_NOTE)
 
     def _show(self):
         """The plan that was chosen. The one that never gives the item up is worked out only when somebody wants to see it."""
@@ -810,12 +831,12 @@ class Page:
         if len(ways) > 1:
             f = ttk.Frame(self.out, style='Page.TFrame')
             f.pack(fill='x', padx=(0, px(4)), pady=(0, px(6)))
-            cheap = min(self.tellers, key=lambda w: (getattr(self.plans, w).cost, w != self.plans.best()))
+            cheap = min(self.tellers, key=lambda w: (getattr(self.plans, w).cost, w != self.plans.best())) if len({len(t.plan.aside) for t in self.tellers.values()}) == 1 else None         # what leaves a modifier out is not the same item for less
             for n, (name, title) in enumerate(ways):
                 text = f'{title}\n' + (f'≈ {teller.money(getattr(self.plans, name).cost)}' + ('  ถูกสุด' if name == cheap else '') if name in self.tellers else 'กดเพื่อคิดแผนนี้')
                 ttk.Radiobutton(f, text=text, value=name, variable=self.way, style='Page.Part.Toolbutton', command=self._show).grid(row=0, column=n, sticky='nsew', padx=(px(4) * bool(n), 0))
                 f.columnconfigure(n, weight=1, uniform='ways')
-        elif self.mine.get() and self.plans.white and not self.plans.hand:
+        elif self.barred:
             f = ttk.Frame(self.out, style='Alarm.TFrame', padding=px(9))
             f.pack(fill='x', padx=(0, px(4)), pady=(0, px(6)))
             wrap(ttk.Label(f, text='ชิ้นนี้ทำให้เป็นแบบนั้นไม่ได้ เพราะมี mod ที่ล็อกอยู่ขวางไว้ แผนข้างล่างจึงเริ่มจากฐานขาว', style='Alarm.TLabel', justify='left'), self.wide - 2 * px(9)).pack(fill='x')
@@ -908,7 +929,23 @@ class Page:
     def late(self):
         """A plan has come, but something else is on the card by now."""
         self.waits = None
+        if self.plans:              # which has a plan of its own
+            return self.say(*(OLD_NOTE,) if self._old() else (self._cost(), 'ok'))
         self.say('การ์ดเปลี่ยนไปแล้ว กด "วางแผน" อีกครั้ง' if self.gear_ else 'วางภาพหรือข้อความของไอเทม หรือเลือกฐานเอง')
+
+    @property
+    def barred(self):
+        """Was a plan asked for with the player's own item, and there is none, because a locked modifier is in the way?"""
+        return bool(self.made and self.made[3][6] and self.plans.white and not self.plans.hand)
+
+    def advice(self):
+        """What is told over the game after a step."""
+        return 'ชิ้นนี้ทำให้เป็นแบบนั้นไม่ได้ มี mod ที่ล็อกอยู่ขวางไว้ ต้องเริ่มจากฐานขาว' if self.barred else self.tellers[self.way.get()].next()
+
+    def _cost(self):
+        """What the plan that is shown costs, as a line."""
+        teller = self.tellers[self.way.get()]
+        return f'แผนของ {teller.plan.base} ต้นทุนเฉลี่ย {teller.money(teller.plan.cost)}'
 
     def guides(self, count, working):
         self.brain.configure(text=f'สมองกลาง ({count})' + (' · กำลังสรุป' if working else '') + '…')

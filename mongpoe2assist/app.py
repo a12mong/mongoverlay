@@ -23,20 +23,21 @@ from .core import clipboard, game, paths, screen, settings, sound
 from .core.names import Names
 from .craft import item, plan, trade, words
 from .craft.bench import Bench
-from .overlay import view
-from .overlay.engine import Engine
+from .overlay import stash, view
+from .overlay.engine import GO, Engine
 from .overlay.supply import Supply
 from .ui.brain import Brain
 from .ui.style import dark, over
 from .ui.window import KEYS, Window
 
-KINDS = {'ground': 'ของบนพื้น', 'ritual': 'Ritual', 'runeshape': 'Expedition', 'rumours': 'ข่าวลือเกาะ'}
+KINDS = {'ground': 'ของบนพื้น', 'ritual': 'Ritual', 'runeshape': 'Expedition', 'rumours': 'ข่าวลือเกาะ', 'stash': 'คลังและกระเป๋า'}
 LICENCES = 'THIRD_PARTY.md'
 PICTURES = [('รูปภาพ', '*.png *.jpg *.jpeg *.bmp *.webp')]
-STEP = 20.      # s after an item was copied in the game in which the next step of its plan is told there
+STEP = 90.      # s after an item was copied in the game in which the next step of its plan is told there: large plans take 20 s, and longer while the game is running
 TRADE_GAP = 1.                  # s in which a second press of the button for the trade site is the same press
 TRADE_LIMITS = (4, 10), (14, 60), (29, 300)        # so many pages of it in so many seconds: every one is a search, and one more in any of these times is the last that the site allows
-STAY = 45       # s that prices stay in an open window; a click, the wheel, a step or a controller takes them away at once
+STAY = 45       # s that prices stay in an open window; a step, Esc or a controller takes them away at once, a click those that it may have made wrong
+HIDE = .2       # s between two looks for other windows that lie over them
 MB = 1 << 20
 HOME = re.compile(r'[\\/]+'.join(map(re.escape, str(pathlib.Path.home()).split(os.sep))), re.I)          # the player's own folder, however it is written
 
@@ -63,6 +64,7 @@ class App:
         self.workshop = jobs.Workshop(self.shelf, self.bench.names, self.news, lambda: self.book.league if self.book else '')
         self.traded = []            # when pages of the trade site were opened
         self.stepped = 0.           # when an item was copied in the game that the craft page is to plan with
+        self.step = None            # and the Gear of that item, as soon as it has been read: a plan for the one before it is not told in the game
         self.sent = 0.              # when any other one was sent to that page: the game says that it is there, so it has to say when it is not
         self.brains, self.asked = None, ()          # the window of the central brain while it is open; what the last plan was asked for
         self.root = tk.Tk()
@@ -74,6 +76,7 @@ class App:
         self.drawn = self.tags_until = self.list_until = 0.
         self.behind = False                         # what is shown was asked for while another program was in front
         self.checked = self.meeting = 0.
+        self.kept, self.loose_until, self.looked = None, 0., 0.         # the Look whose prices outlast a click; until when those stay in it that lie on the ground
         self.answer = 0., ()                        # when the last answer to the game's copy key came, and what was drawn for it
 
     def run(self, keys=True):
@@ -221,13 +224,17 @@ class App:
             page.busy(value)
         elif what == 'item':
             self.sent = 0.
-            if not page.show_item(*value):
+            if page.show_item(*value):
+                self.step = value[1]
+            else:
                 self._unstepped(page.line.cget('text'))
         elif what == 'gear':
             page.show_gear(value, self.craft_thai())
         elif what == 'cannot':
             page.failed(words.cannot(*value))
-            self._unstepped(words.cannot(*value))
+            page.asked = page.made
+            if self.step:           # else this is about the one before it
+                self._unstepped(words.cannot(*value))
         elif what == 'failed':
             page.failed(value)
             self.stepped, self.sent = self.stepped or self.sent, 0.
@@ -246,9 +253,9 @@ class App:
                 page.show_plans(found, tell)
                 if page.holds and found.later:          # the player does not want to give it up: the plan for that is still to be worked out
                     return self.craft_keep()
-            if time.monotonic() - self.stepped < STEP:          # it was copied in the game, so the answer is wanted there
-                self._beside(lambda size: self.overlay.note(page.tellers[page.way.get()].next(), size), 3 * self.settings.stay)
-            self.stepped = 0.
+            if gear is self.step and time.monotonic() - self.stepped < STEP:          # it was copied in the game, so the answer is wanted there
+                self._beside(lambda size: self.overlay.note(page.advice(), size), 3 * self.settings.stay)
+                self.stepped = 0.
 
     # the central brain
 
@@ -346,14 +353,18 @@ class App:
 
     def _on_early(self, window):
         if window:
-            self.overlay.clear()
+            self._clear()
             self.overlay.note('ยังไม่มีราคา รอสักครู่', (window.w, window.h))
             self.overlay.over(window)
             self.behind = not screen.in_front(window)
             self.list_until = time.perf_counter() + 1.5
 
-    def _on_clear(self, _):
+    def _clear(self):
+        self.kept = None
         self.overlay.clear()
+
+    def _on_clear(self, _):
+        self._clear()
         self.root.update_idletasks()
         self.engine.cleared.set()
 
@@ -365,33 +376,63 @@ class App:
         self.behind = not screen.in_front(window)
         self.list_until = time.perf_counter() + 10
 
+    def _on_click(self, click):
+        """Something was moved, or another tab opened: the prices that may be wrong now go, the others stay."""
+        o = self.overlay
+        if not self.kept or not o.shown or click.when < self.drawn:
+            return
+        size = o.shown.w, o.shown.h
+        left = stash.after(self.kept, click.x, click.y, size, click.ctrl, click.wheel)
+        if not left and not click.wheel:            # the player is on the way to somewhere else
+            self.engine.rolls = max(self.engine.rolls, click.when + GO)
+        self._keep(left, size)
+
+    def _keep(self, left, size):
+        """Only these tags are left of what is kept."""
+        o = self.overlay
+        o.drop([t for t in self.kept.tags if t not in left])
+        self.kept = self.kept._replace(tags=left) if left else None
+        o.wipe('total' if left else 'tag')
+        o.total(left, size, self._money)
+
+    def _money(self, ex):
+        return self.book.money(ex, self.settings.unit)
+
     def _on_seen(self, seen):
         s, now, o, size, tags = self.settings, time.perf_counter(), self.overlay, (seen.window.w, seen.window.h), seen.look.tags
         stands = now < self.list_until and self.answer[1] and self.answer[1] == o.canvas.find_withtag('list')            # the answer to Ctrl+C has not been taken away or replaced
         stays = stands and seen.when < self.answer[0]           # and stays for its time when this look is older
         o.wipe('tag' if stays else 'all')
+        self.kept = None
         self.black = False
         self.window.say('last', f'{KINDS[seen.look.kind]} {len(tags)} รายการ ใช้เวลา {seen.seconds:.1f} วินาที')
-        here = screen.game() == seen.window and (seen.behind or screen.in_front(seen.window))
+        keep = seen.look.kind in stash.KEPT and bool(tags)
+        here = screen.game() == seen.window and (seen.behind or keep or screen.in_front(seen.window))
         still = here and seen.still and self.engine.moved < seen.when
         self.behind = here and seen.behind and not screen.in_front(seen.window)
         if not here:
             return
         # a price in the middle of another program's window belongs to nothing there: it goes into the list
-        hidden = [t for t in tags if view.under(t.box, others)] if self.behind and (others := screen.over(seen.window)) else []
+        others = screen.over(seen.window) if self.behind or keep else []
+        hidden = [t for t in tags if view.under(t.box, others)] if self.behind else []
         if still:
-            o.tags(seen.look._replace(tags=[t for t in tags if t not in hidden]), size, s.least, s.shine, self.book.div, s.names)
+            o.tags(seen.look._replace(tags=[t for t in tags if keep or t not in hidden]), size, s.least, s.shine, self.book.div, s.names)
+            o.total(tags, size, self._money)
+            if keep:
+                self.kept = seen.look
+                o.cover(others)
         # when the view has moved on there is no place for tags: then the list names everything that would have got one
         rows = view.finds(tags, s.shine if still else min(s.least, s.shine), hidden, s.least)
         self.drawn = seen.when
-        self.tags_until, self.list_until = now + (s.stay if self.behind or seen.look.kind in ('ground', 'rumours') else STAY), self.list_until if stays else now + 2 * s.stay
+        self.tags_until, self.list_until = now + (STAY if keep else s.stay), self.list_until if stays else now + 2 * s.stay
+        self.loose_until = now + s.stay
         if rows and not stays:
             o.list(rows, size, s.shine, self.book.div)
         elif o.empty:
             o.note(self._nothing(tags) if still or all(t.place == 'label' for t in tags) else 'จอขยับระหว่างอ่าน กดอีกครั้ง', size)
             self.list_until = now + 1.5
         o.over(seen.window)
-        if s.sound and any(view.level(t.worth, s.shine, self.book.div) > 1 for t in tags):
+        if s.sound and any(not t.side and view.level(t.worth, s.shine, self.book.div) > 1 for t in tags):
             sound.chime()
 
     def _nothing(self, tags):
@@ -399,7 +440,7 @@ class App:
         if tags:
             return f'ไม่มีของราคาตั้งแต่ {self.book.money(self.settings.least, self.settings.unit)} ขึ้นไป'
         if self.pictures:
-            return 'ยังอ่าน Ritual ไม่ได้ ' + ('โหลดรูปไอเทมไม่ครบ' if self.pictures[2] or self.offline else 'กำลังโหลดรูปไอเทม')
+            return 'ยังอ่าน Ritual และคลังไม่ได้ ' + ('โหลดรูปไอเทมไม่ครบ' if self.pictures[2] or self.offline else 'กำลังโหลดรูปไอเทม')
         return 'ไม่พบของที่มีราคา'
 
     def _on_copied(self, text):
@@ -414,7 +455,7 @@ class App:
             craft = it.base in self.bench.bases and not unique and (it.riddle or not rows)         # also when it only may be a unique
             if craft:
                 self.stepped = time.monotonic() if self.window.crafts(it.base) else 0.
-                self.sent = 0. if self.stepped else time.monotonic()
+                self.step, self.sent = None, 0. if self.stepped else time.monotonic()
                 self.bench.text(text)
                 note = 'กำลังหาขั้นต่อไป…' if self.stepped else f'{it.name or it.base} อยู่ในหน้า Craft Guide แล้ว'
             elif it.base:
@@ -456,9 +497,10 @@ class App:
         canvas.pack()
         top.photo = tk.PhotoImage(master=canvas, data=cv2.imencode('.ppm', small)[1].tobytes())
         canvas.create_image(0, 0, image=top.photo, anchor='nw')
-        look = look._replace(tags=[t._replace(box=tuple(v * k for v in t.box)) for t in look.tags], text=[tuple(v * k for v in b) for b in look.text])
+        look = look._replace(tags=[t._replace(box=tuple(v * k for v in t.box)) for t in look.tags], text=[tuple(v * k for v in b) for b in look.text], cells=[tuple(v * k for v in b) for b in look.cells])
         p = view.Painter(canvas)
         p.tags(look, size, s.least, s.shine, self.book.div, s.names)
+        p.total(look.tags, size, self._money)
         p.list(view.finds(look.tags, s.shine), size, s.shine, self.book.div)
         over(top, self.root, *size)
 
@@ -468,7 +510,7 @@ class App:
 
     def _on_ready(self, book):
         if self.book and not book:
-            self.overlay.clear()        # another league: what is on the screen is not true there
+            self._clear()               # another league: what is on the screen is not true there
         self.book = book
         if book and not {i.name for i in book.items} <= self.bench.names.listed:          # things that are newer than the table of names
             self.bench.names = self.workshop.names = Names(i.name for i in book.items)
@@ -505,21 +547,28 @@ class App:
     def _fade(self):
         """Take away what is no longer true."""
         o, now = self.overlay, time.perf_counter()
-        self.engine.shown = bool(o.shown)
+        self.engine.shown, self.engine.keeps = bool(o.shown), self.kept.kind if o.shown and self.kept else ''
         if not o.shown:
             return
         front = screen.in_front(o.shown)
         self.behind = self.behind and not front
-        away = screen.game() != o.shown or not (front or self.behind)           # also when it was moved or has another size now
+        away = screen.game() != o.shown or not (front or self.behind or self.kept)          # also when it was moved or has another size now
         if away or self.engine.moved > self.drawn or now > self.tags_until:
+            self.kept, self.engine.keeps = None, ''
             o.wipe('tag')
         if away:
             return o.clear()
-        if now > self.list_until:
+        if self.kept:
+            if now > self.loose_until and any(t.place in ('label', 'title') for t in self.kept.tags):           # the view may have moved a little without anybody's doing
+                self._keep([t for t in self.kept.tags if t.place not in ('label', 'title')], (o.shown.w, o.shown.h))
+            if now - self.looked > HIDE:
+                self.looked = now
+                o.cover(screen.over(o.shown))
+        if now > self.list_until or not (front or self.behind):
             o.wipe('list')
-        if o.cells and front:
+        if o.cells:
             x, y = screen.pointer()
-            o.aside(x - o.shown.x, y - o.shown.y)
+            o.aside(*(x - o.shown.x, y - o.shown.y) if front else (-1, -1))         # over another program it points at nothing in the game
         if o.empty:
             o.hide()
 
@@ -553,8 +602,8 @@ class App:
         if self.pictures:
             done, total, stuck = self.pictures
             stuck = stuck or self.offline           # without a connection nothing is being loaded
-            say('reader', ('โหลดรูปสำหรับ Ritual ไม่ครบ ได้ {:,} จาก {:,} จะลองใหม่เอง อย่างอื่นใช้ได้' if stuck else
-                           'กำลังโหลดรูปไอเทมสำหรับ Ritual {:,} จาก {:,} อย่างอื่นใช้ได้แล้ว').format(done, total), 'bad' if stuck else 'wait')
+            say('reader', ('โหลดรูปสำหรับ Ritual และคลังไม่ครบ ได้ {:,} จาก {:,} จะลองใหม่เอง อย่างอื่นใช้ได้' if stuck else
+                           'กำลังโหลดรูปไอเทมสำหรับ Ritual และคลัง {:,} จาก {:,} อย่างอื่นใช้ได้แล้ว').format(done, total), 'bad' if stuck else 'wait')
         elif not self.engine.keys:
             say('reader', 'หน้าต่างนี้อ่านเฉพาะภาพจากไฟล์', 'wait')
         else:

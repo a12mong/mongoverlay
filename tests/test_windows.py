@@ -61,6 +61,7 @@ class Ritual(unittest.TestCase):
         cls.scanner.use(cls.book, ritual.Reader(cls.book))
 
     def test_offers(self):
+        self.enterContext(mock.patch.dict(ritual.PILES, Currency=5000))          # more than ever lie there
         want = {(0, 0): ('Omen of Whittling', 1), (0, 1): ('Divine Orb', 3), (1, 0): ('Chaos Orb', 20), (5, 4): ('Omen of Refreshment', 1), (11, 9): ("Artificer's Orb", 115)}
         img = favours({k: (self.art[n], c) for k, (n, c) in want.items()})
         for size in 1080, 1440:
@@ -76,6 +77,7 @@ class Ritual(unittest.TestCase):
 
     def test_every_number_is_read_right_or_not_at_all(self):
         """A 1 is thin: it is easily lost beside other digits, and then 41 pieces would be 4."""
+        self.enterContext(mock.patch.dict(ritual.PILES, Currency=5000))
         numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 17, 18, 19, 20, 21, 23, 31, 41, 47, 51, 61, 71, 81, 91, 100, 101, 110, 111, 112, 113, 121, 131, 141, 171, 211, 311, 411, 1000, 1111]
         cells = [(c, r) for r in range(0, 10, 2) for c in range(12)][:len(numbers)]
         for thai in False, True:
@@ -89,6 +91,7 @@ class Ritual(unittest.TestCase):
 
     def test_a_number_that_does_not_fit_its_signs(self):
         """What the text reader says must have as many digits as there are signs, and a 1 where there is a thin one."""
+        self.enterContext(mock.patch.dict(ritual.PILES, Currency=5000))
         read = self.scanner.ocr.read
         for thai, change, want in ((False, lambda t: t, [41, 23, 14]), (False, lambda t: t[:-1], [0, 0, 0]), (False, lambda t: t.replace('3', '1'), [41, 0, 14]),
                                    (True, lambda t: t.replace('1', '7'), [0, 23, 0])):

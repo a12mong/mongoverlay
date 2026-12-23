@@ -217,12 +217,12 @@ def see(window):
 
 
 class Wheel:
-    """Tells whether the mouse wheel was turned, since the game may then have moved away under our tags.
+    """Tells whether the mouse wheel was turned, since the game may then have moved away under our tags, and whether something was clicked.
 
     Windows sends a copy of mouse events to a window of ours that nobody sees; the events themselves are not touched.
     To be used by one thread only.
     """
-    INPUT, MOUSE_WHEEL = 0xFF, 0x400
+    INPUT, MOUSE_WHEEL, MOUSE_DOWN = 0xFF, 0x400, 0x1 | 0x4
 
     class _Device(ctypes.Structure):
         _fields_ = [('page', wintypes.USHORT), ('usage', wintypes.USHORT), ('flags', wintypes.DWORD), ('target', wintypes.HWND)]
@@ -230,19 +230,22 @@ class Wheel:
     def __init__(self):
         self.hwnd = user32.CreateWindowExW(0, 'STATIC', None, 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None)      # for messages only
         self._register(0x100, self.hwnd)        # also while another window is in front
+        self.clicked = False
 
     def _register(self, flags, hwnd):
         user32.RegisterRawInputDevices(ctypes.byref(self._Device(1, 2, flags, hwnd)), 1, ctypes.sizeof(self._Device))
 
     def turned(self):
-        msg, out = wintypes.MSG(), False
+        """Was it turned since the last time? `clicked` says then whether the left or the right button went down, however short that was."""
+        msg, flags = wintypes.MSG(), 0
         while user32.PeekMessageW(ctypes.byref(msg), self.hwnd, 0, 0, 1):
             if msg.message == self.INPUT:
                 size, raw = wintypes.UINT(64), (ctypes.c_ubyte * 64)()
                 if user32.GetRawInputData(msg.lParam, 0x10000003, raw, ctypes.byref(size), 24) not in (0, 0xFFFFFFFF):
-                    out |= bool(int.from_bytes(bytes(raw[28:30]), 'little') & self.MOUSE_WHEEL)
+                    flags |= int.from_bytes(bytes(raw[28:30]), 'little')
             user32.DispatchMessageW(ctypes.byref(msg))
-        return out
+        self.clicked = bool(flags & self.MOUSE_DOWN)
+        return bool(flags & self.MOUSE_WHEEL)
 
     def close(self):
         self._register(1, None)                 # no more

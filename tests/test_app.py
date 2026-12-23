@@ -11,7 +11,7 @@ from . import helper
 from mongpoe2assist import app as app_module
 from mongpoe2assist.core import game, screen, sound
 from mongpoe2assist.overlay import lootfilter, view
-from mongpoe2assist.overlay.engine import Seen
+from mongpoe2assist.overlay.engine import Click, Seen
 from mongpoe2assist.overlay.scan import Look, Tag
 from mongpoe2assist.ui.window import DOTS
 
@@ -40,13 +40,13 @@ class Drawing(unittest.TestCase):
     def chime(self):
         self.chimes += 1
 
-    def seen(self, *tags, kind='ground', still=True, text=()):
-        self.app._on_seen(Seen(GAME, Look(kind, list(tags), list(text)), time.perf_counter(), .1, still))
+    def seen(self, *tags, kind='ground', still=True, text=(), cells=(), behind=False):
+        self.app._on_seen(Seen(GAME, Look(kind, list(tags), list(text), cells), time.perf_counter(), .1, still, behind))
         return self.there()
 
-    def there(self):
+    def there(self, *groups):
         c = self.app.overlay.canvas
-        return tuple([c.itemcget(i, 'text') for i in c.find_withtag(group) if c.type(i) == 'text' and c.itemcget(i, 'state') != 'hidden'] for group in ('tag', 'list'))
+        return tuple([c.itemcget(i, 'text') for i in c.find_withtag(group) if c.type(i) == 'text' and c.itemcget(i, 'state') != 'hidden'] for group in groups or ('tag', 'list'))
 
     def test_tags_and_the_list_of_finds(self):
         self.assertEqual(self.seen(DIVINE, CHEAP), (['1 div', '2 ex'], ['1 div', 'Divine Orb']))
@@ -78,9 +78,9 @@ class Drawing(unittest.TestCase):
             self.assertEqual(self.seen(CHEAP._replace(worth=.2), still=still), ([], ['ไม่มีของราคาตั้งแต่ 1 ex ขึ้นไป']))
         self.assertEqual(self.chimes, 0)
         self.app._on_pictures((100, 900, False))
-        self.assertEqual(self.seen(), ([], ['ยังอ่าน Ritual ไม่ได้ กำลังโหลดรูปไอเทม']))
+        self.assertEqual(self.seen(), ([], ['ยังอ่าน Ritual และคลังไม่ได้ กำลังโหลดรูปไอเทม']))
         self.app._on_pictures((100, 900, True))
-        self.assertEqual(self.seen(), ([], ['ยังอ่าน Ritual ไม่ได้ โหลดรูปไอเทมไม่ครบ']))
+        self.assertEqual(self.seen(), ([], ['ยังอ่าน Ritual และคลังไม่ได้ โหลดรูปไอเทมไม่ครบ']))
         self.app._on_pictures(None)
         self.assertEqual(self.seen(), ([], ['ไม่พบของที่มีราคา']))
 
@@ -167,13 +167,13 @@ class Drawing(unittest.TestCase):
         app, ok, wait, bad = self.app, *(DOTS[k] for k in ('ok', 'wait', 'bad'))
         for app.engine.keys, pictures, want in (
                 (True, None, ('พร้อม กด Alt หรือ F6 ในเกม', ok)), (False, None, ('หน้าต่างนี้อ่านเฉพาะภาพจากไฟล์', wait)),           # the second copy of the program
-                (True, (1000, 1144, False), ('กำลังโหลดรูปไอเทมสำหรับ Ritual 1,000 จาก 1,144 อย่างอื่นใช้ได้แล้ว', wait)),
-                (True, (1000, 1144, True), ('โหลดรูปสำหรับ Ritual ไม่ครบ ได้ 1,000 จาก 1,144 จะลองใหม่เอง อย่างอื่นใช้ได้', bad))):
+                (True, (1000, 1144, False), ('กำลังโหลดรูปไอเทมสำหรับ Ritual และคลัง 1,000 จาก 1,144 อย่างอื่นใช้ได้แล้ว', wait)),
+                (True, (1000, 1144, True), ('โหลดรูปสำหรับ Ritual และคลังไม่ครบ ได้ 1,000 จาก 1,144 จะลองใหม่เอง อย่างอื่นใช้ได้', bad))):
             app._on_pictures(pictures)
             self.assertEqual(self.line('reader'), want)
         app._on_pictures((1000, 1144, False))
         app._on_offline('no way')           # the prices could not be loaded, so nobody asks for pictures
-        self.assertEqual((self.line('reader'), app._nothing(())), (want, 'ยังอ่าน Ritual ไม่ได้ โหลดรูปไอเทมไม่ครบ'))
+        self.assertEqual((self.line('reader'), app._nothing(())), (want, 'ยังอ่าน Ritual และคลังไม่ได้ โหลดรูปไอเทมไม่ครบ'))
 
     def test_what_a_choice_sets_going(self):
         self.app.changed('rumours')
@@ -230,6 +230,140 @@ class Drawing(unittest.TestCase):
         self.front = False                      # and is off again
         self.app._fade()
         self.assertEqual((self.there(), self.app.overlay.shown), (([], []), None))
+
+    def click(self, x, y, ctrl=False, wheel=False, late=0.):
+        self.app._on_click(Click(time.perf_counter() - late, x, y, ctrl, wheel))
+        self.app._fade()
+        return [sorted(texts) for texts in self.there('tag', 'total')]
+
+    TAB = CELL._replace(box=(100, 300, 52, 52), side='tab'), CELL._replace(box=(200, 300, 52, 52), text='40 ex', worth=40., side='tab')
+    BAG = CELL._replace(box=(1300, 600, 52, 52), text='9 ex', worth=9., side='bag'), CELL._replace(box=(1400, 600, 52, 52), text='7 ex', worth=7., side='bag')
+
+    def test_prices_on_a_stash(self):
+        self.assertEqual(self.seen(*self.TAB, *self.BAG, kind='stash'), (['1 div', '40 ex', '9 ex', '7 ex'], []))
+        self.assertEqual((self.there('total'), self.chimes), ((['คลัง 1.13 div · กระเป๋า 16 ex'],), 0))
+        self.assertTrue(self.line('last')[0].startswith('คลังและกระเป๋า 4 รายการ'))
+        self.app._fade()
+        self.assertEqual((self.app.engine.shown, self.app.engine.keeps), (True, 'stash'))
+        self.assertGreater(self.app.tags_until - time.perf_counter(), app_module.STAY - 1)
+        self.app.engine.moved = time.perf_counter()
+        self.app._fade()
+        self.assertEqual((self.there('tag', 'total'), self.app.overlay.shown, self.app.engine.keeps), (([], []), None, ''))
+
+    def test_a_click_takes_away_what_it_may_have_made_wrong(self):
+        self.seen(*self.TAB, *self.BAG, kind='stash')
+        every = [['1 div', '40 ex', '7 ex', '9 ex'], ['คลัง 1.13 div · กระเป๋า 16 ex']]
+        self.assertEqual(self.click(110, 310, late=5.), every)          # it was before the picture
+        self.assertEqual(self.click(110, 310), [['40 ex', '7 ex', '9 ex'], ['คลัง 40 ex · กระเป๋า 16 ex']])
+        self.assertEqual(self.click(1310, 610), [['40 ex', '7 ex'], ['คลัง 40 ex · กระเป๋า 7 ex']])
+        self.assertEqual(self.click(400, 400), [['7 ex'], ['กระเป๋า 7 ex']])
+        self.assertEqual((self.app.engine.keeps, self.app.engine.rolls), ('stash', 0.))
+        self.assertEqual(self.click(1000, 300), [[], []])
+        self.assertEqual((self.app.overlay.shown, self.app.engine.keeps, self.app.engine.rolls > time.perf_counter()), (None, '', True))         # that was a step
+        self.seen(*self.TAB, *self.BAG, kind='stash')
+        self.assertEqual(self.click(1310, 610, ctrl=True), [['7 ex'], ['กระเป๋า 7 ex']])
+        self.seen(*self.TAB, *self.BAG, kind='stash')
+        self.assertEqual(self.click(110, 310, wheel=True), [['7 ex', '9 ex'], ['กระเป๋า 16 ex']])
+        self.seen(DIVINE)
+        self.assertEqual(self.click(1000, 300), [['1 div'], []])        # for things on the ground the engine tells when the player moves
+        self.app.engine.rolls = 0.
+        self.seen(*self.TAB, kind='stash')
+        self.assertEqual((self.click(110, 310, wheel=True), self.app.engine.rolls), ([[], []], 0.))         # and that was no step
+
+    def test_prices_stay_when_another_program_is_in_front(self):
+        """Except where it covers them, and as long as the game's window stays where it is."""
+        others, at = [], [-1, -1]
+        screen.pointer = lambda: at
+        with mock.patch.object(screen, 'over', lambda w: others):
+            for kind, tags, first in (('stash', self.TAB, (0, 0, 180, 1080)), ('ritual', [CELL, CELL._replace(box=(600, 300, 52, 52), text='40 ex', worth=40.)], (0, 0, 500, 1080)),
+                                      ('runeshape', [DIVINE._replace(place='row'), CHEAP._replace(place='row')], (0, 250, 1920, 150))):
+                self.front, others[:], at[:] = True, [], (-1, -1)
+                every, _ = self.seen(*tags, kind=kind)
+                for self.front, others[:], want in ((True, [], every), (False, [], every), (False, [first], every[1:]), (False, [(0, 0, 1920, 1080)], []), (False, [], every),
+                                                    (True, [first], every[1:]), (True, [], every)):
+                    self.app.looked = 0.
+                    self.app._fade()
+                    self.assertEqual((self.there('tag'), self.app.engine.keeps), ((want,), kind), (self.front, others))
+                self.front, at[:] = False, (tags[1].box[0] + 5, tags[1].box[1] + 5)             # there is no tooltip where the other program has the pointer
+                self.app._fade()
+                self.assertEqual(self.there('tag'), (every,))
+                screen.game = lambda: GAME._replace(x=9)
+                self.app._fade()
+                self.assertEqual((self.there(), self.app.overlay.shown), (([], []), None))
+                screen.game = lambda: GAME
+            self.front = True
+            self.assertEqual(self.seen(DIVINE), (['1 div'], ['1 div', 'Divine Orb']))
+            self.front = False
+            self.app._fade()
+            self.assertEqual(self.there(), ([], []))                # but things on the ground go as before
+            self.front = True
+            self.assertEqual(self.seen(DIVINE, *self.BAG, kind='stash')[1], ['1 div', 'Divine Orb'])
+            self.front = False
+            self.app._fade()
+            self.assertEqual((len(self.there()[0]), self.there()[1]), (3, []))              # and so does the list of finds
+
+    def test_a_window_that_moves_over_the_prices(self):
+        """It is looked for every now and then. When it covers all of them our own window goes, too: even an empty one on top costs the game frames."""
+        others, calls = [], []
+        self.enterContext(mock.patch.object(screen, 'over', lambda w: others))
+        self.enterContext(mock.patch.object(view.user32, 'ShowWindow', lambda hwnd, how: calls.append(how)))
+        self.assertLess(app_module.HIDE, .5)
+        self.seen(*self.TAB, kind='stash')
+        self.app.list_until = 0.
+        for others, want, how in ([(0, 0, 180, 1080)], ['40 ex'], []), ([(0, 0, 1920, 1080)], [], [0]), ([(0, 0, 1920, 1080)], [], []), ([], ['1 div', '40 ex'], [8]), ([], ['1 div', '40 ex'], []):
+            self.app.looked = time.perf_counter()
+            self.app._fade()                # not yet
+            self.app.looked -= app_module.HIDE + .01
+            self.app._fade()
+            self.assertEqual((self.there('tag')[0], calls), (want, how), others)
+            calls.clear()
+
+    def test_read_while_another_program_is_in_front(self):
+        """What it covers is listed, and comes up when the other window goes away."""
+        self.front = False
+        with mock.patch.object(screen, 'over', lambda w: others):
+            others = [(0, 0, 180, 1080)]
+            self.assertEqual(self.seen(*self.TAB, *self.BAG, kind='stash', behind=True), (['40 ex', '9 ex', '7 ex'], ['1 div', 'Divine Orb']))
+            others, self.app.looked = [], 0.
+            self.app._fade()
+            self.assertEqual(self.there('tag'), (['1 div', '40 ex', '9 ex', '7 ex'],))
+            self.front = True
+            self.seen(*self.TAB, kind='stash')              # read while the player went to another program
+            self.front = False
+            self.assertEqual(self.seen(*self.TAB, kind='stash')[0], ['1 div', '40 ex'])
+
+    def test_labels_beside_the_inventory_go_first(self):
+        """The view moves a little even when nobody walks."""
+        self.seen(DIVINE, *self.BAG, kind='stash')
+        self.app._fade()
+        self.assertEqual(sorted(self.there('tag')[0]), ['1 div', '7 ex', '9 ex'])
+        self.app.loose_until = 0.
+        self.app._fade()
+        self.assertEqual((self.there('tag', 'total'), self.app.engine.keeps), ((['9 ex', '7 ex'], ['กระเป๋า 16 ex']), 'stash'))
+        self.seen(DIVINE, *self.BAG, kind='stash')
+        self.assertLess(self.app.loose_until - time.perf_counter(), self.app.settings.stay)
+
+    def test_nothing_is_kept_of_what_was_cleared(self):
+        for clear in (lambda: self.app._on_clear(None), lambda: self.app._on_ready(None), lambda: self.app._on_early(GAME), lambda: self.seen(DIVINE),
+                      lambda: self.seen(*self.TAB, kind='stash', still=False), lambda: self.seen(kind='stash')):
+            self.app.book = helper.book()
+            self.seen(*self.TAB, kind='stash')
+            self.app._fade()
+            self.assertEqual(self.app.engine.keeps, 'stash')
+            clear()
+            self.app._fade()
+            self.assertEqual((self.app.engine.keeps, self.app.kept), ('', None))
+
+    def test_a_picture_file_with_a_stash(self):
+        """The cells are as much smaller there as the picture."""
+        img = helper.scenery()
+        with mock.patch.object(view.Painter, 'tags', autospec=True) as tags, mock.patch.object(view.Painter, 'total', autospec=True) as total, mock.patch.object(self.app.root, 'winfo_screenwidth', lambda: 1000):
+            self.app._on_file((img, Look('stash', list(self.TAB), [], [(100, 300, 52, 52)]), .1))
+        look, size = tags.call_args[0][1:3]
+        self.assertEqual(total.call_args[0][1:3], (look.tags, size))
+        k = size[0] / 1920
+        self.assertLess(k, 1)
+        self.assertEqual((look.tags[0].box, look.cells[0]), (tuple(v * k for v in (100, 300, 52, 52)),) * 2)
 
     def test_gone_when_the_window_moves(self):
         for other in GAME._replace(x=300), GAME._replace(w=1600, h=900), None:

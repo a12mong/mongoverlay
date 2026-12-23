@@ -274,7 +274,7 @@ def _with_item(orbs, item, again, lowest, near=None, settle=False):
         if settle:
             rare, magic, picks = _choose(orbs, _settle(orbs, rare, again), again, 1)
         # the first step is chosen by itself: about this one item more is known
-        ways = [(again, None, {})]
+        ways = [(again * (1 + ENOUGH), None, {})]          # a plan from a white base type is only this exact: what it goes on with is not given up here for less
         early = item[0] in orbs.early
         for act, where, *_ in orbs.early[item[0]] if early else orbs.rare:
             known = act.kind == 'whittle' and lowest

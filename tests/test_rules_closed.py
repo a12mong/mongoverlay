@@ -53,7 +53,7 @@ class Closed(unittest.TestCase):
     def test_every_look_hangs_on_a_press(self):
         self.assertEqual((where(r'\.press\('), where(r"put\(\('look', "), where(r'self\._look\(')), ({'overlay/engine.py': 1},) * 3)
         self.assertEqual(where(r'\.craft_paste\('), {'ui/craft.py': 2})            # the button, and Ctrl+V
-        self.assertEqual(where(r'\bscreen\.down\b'), {'overlay/engine.py': 8})          # the keys for a look, those of the copy key, and what moves the view
+        self.assertEqual(where(r'\bscreen\.down\b'), {'overlay/engine.py': 11})         # the keys for a look, those of the copy key, what moves the view, and while prices stand on a stash the keys that open something over it
 
     def test_where_files_are_written(self):
         self.assertEqual(where(r"write_text|write_bytes|\bos\.open\(|\bopen\([^)]*'[wax]b?'|shutil\.(?:copy|move)"), {'app.py': 1, 'core/paths.py': 2, 'core/sound.py': 1})

@@ -1,4 +1,5 @@
 """What happens on a key press, and where the prices are drawn. The screen and the keyboard are pretended."""
+import ctypes
 import os
 import pathlib
 import struct
@@ -7,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from ctypes import wintypes
 from unittest import mock
 
 import numpy as np
@@ -30,21 +32,23 @@ class Reader:
         self.book = book
 
     def look(self, img, kinds, unit):
+        self.asked.append(kinds)
         time.sleep(self.takes)
         self.go.wait(20)
-        return Look('ground', [], [])
+        return self.sees
 
-    takes, go = 0., threading.Event()
+    takes, go, sees, asked = 0., threading.Event(), Look('ground', [], []), []
 
 
 class Wheel:
     """Instead of screen.Wheel."""
-    on = turning = False
+    on = turning = clicked = False
 
     def __init__(self):
         Wheel.on = True
 
     def turned(self):
+        self.clicked, Wheel.clicked = Wheel.clicked, False
         return Wheel.turning
 
     def close(self):
@@ -59,13 +63,35 @@ class Pads:
         return Pads.pushed
 
 
+class Mouse(unittest.TestCase):
+    def test_what_windows_tells_about_the_mouse(self):
+        """Wheel and clicks are taken out of what Windows sends. Here the messages are made up: nobody's mouse is needed."""
+        def told(*flags):
+            left = list(flags)
+
+            def peek(msg, *more):
+                ctypes.cast(msg, ctypes.POINTER(wintypes.MSG)).contents.message = screen.Wheel.INPUT
+                return bool(left)
+
+            def data(handle, what, raw, size, head):
+                raw[28:30] = left.pop(0).to_bytes(2, 'little')
+                return 48
+            with mock.patch.object(screen, 'user32', mock.Mock(PeekMessageW=peek, GetRawInputData=data)):
+                return wheel.turned(), wheel.clicked
+        wheel = screen.Wheel()
+        self.addCleanup(wheel.close)
+        for flags, want in ((), (False, False)), ((0x400,), (True, False)), ((1,), (False, True)), ((4,), (False, True)), ((2, 8, 0x10), (False, False)), ((0, 0x400, 1, 2), (True, True)), ((0,), (False, False)):         # up again, and the middle button
+            self.assertEqual(told(*flags), want, flags)
+
+
 class Keys(unittest.TestCase):
     """The rule of the game's makers: one press of a key, one look at the screen."""
 
     def setUp(self):
         self.pressed, self.front, self.grabs, self.news = set(), True, [], []
-        self.old = {n: getattr(screen, n) for n in ('down', 'game', 'in_front', 'grab', 'Wheel', 'Pads')}, engine.Scanner, engine.LABELS
-        screen.Wheel, screen.Pads, Reader.takes, Wheel.turning, Pads.pushed = Wheel, Pads, 0., False, False
+        self.old = {n: getattr(screen, n) for n in ('down', 'game', 'in_front', 'grab', 'pointer', 'Wheel', 'Pads')}, engine.Scanner, engine.LABELS
+        screen.Wheel, screen.Pads, Reader.takes, Wheel.turning, Pads.pushed, Reader.sees = Wheel, Pads, 0., False, False, Look('ground', [], [])
+        Reader.asked.clear()
         Reader.go.set()
         screen.down = lambda vk: vk in self.pressed
         screen.game = lambda: GAME
@@ -269,6 +295,129 @@ class Keys(unittest.TestCase):
         self.assertEqual((self.grabs, [n for n, _ in self.news]), ([], ['ready']))
         self.hold('alt')
         self.assertEqual([n for n, _ in self.news].count('seen'), 1)
+
+    def clicks(self):
+        """What was told about the mouse since the last time."""
+        got = [v[1:] for n, v in self.news if n == 'click']
+        self.news.clear()
+        return got
+
+    def test_a_click_while_prices_outlast_it(self):
+        """Then it matters where it was. It does not count as a step."""
+        screen.game, screen.pointer = lambda: GAME._replace(x=50, y=20), lambda: (150, 220)
+        self.engine.keeps, self.engine.shown = 'stash', True
+        time.sleep(.05)
+        left, ctrl = screen.CLICK, screen.KEYS['ctrl']
+        before = self.engine.moved
+        for keys, click, want in ((left,), True, [(100, 200, False, False)]), ((left, ctrl), True, [(100, 200, True, False)]), ((), True, [(100, 200, False, False)]), ((ctrl,), False, []), ((left,), False, []):
+            self.pressed.update(keys)
+            Wheel.clicked = click
+            time.sleep(.1)              # held down: still one click
+            self.pressed.clear()
+            time.sleep(.05)
+            self.assertEqual(self.clicks(), want)
+        Wheel.turning = True
+        time.sleep(.05)
+        Wheel.turning = False
+        time.sleep(.05)
+        self.assertEqual(set(self.clicks()), {(100, 200, False, True)})
+        Wheel.turning = Wheel.clicked = True
+        time.sleep(.05)
+        Wheel.turning = False
+        time.sleep(.05)
+        self.assertEqual(sorted(self.clicks())[:2], [(100, 200, False, False), (100, 200, False, True)])           # both at once
+        self.assertEqual(self.engine.moved, before)
+        for key in 'w', 'i', 'p', 'c':
+            self.hold(key, .05)
+            self.assertGreater(self.engine.moved, before, key)
+            before = self.engine.moved
+        self.pressed.update((ctrl, screen.KEYS['c']))           # this copies an item, and opens nothing
+        time.sleep(.05)
+        self.pressed.discard(ctrl)
+        time.sleep(.05)
+        self.pressed.clear()
+        time.sleep(.05)
+        self.assertEqual(self.engine.moved, before)
+        for key in 0x1B, 0x20, 0x27:          # Esc, Space, and an arrow that opens the next tab
+            self.pressed.add(key)
+            time.sleep(.05)
+            self.pressed.clear()
+            self.assertGreater(self.engine.moved, before, key)
+            before = self.engine.moved
+        self.engine.keeps = ''
+        for key in left, 0x27:
+            self.pressed.add(key)
+            time.sleep(.05)
+            self.pressed.clear()
+            time.sleep(.05)
+            self.assertEqual((self.clicks(), self.engine.moved > before), ([], key == left))
+            before = self.engine.moved
+
+    def test_alt_and_tab(self):
+        """Alt is the key for a look, and the first half of Alt+Tab: what stands there stays when another program comes to the front before the labels are up."""
+        engine.LABELS, self.engine.shown = .25, True
+        for goes, want in (True, ([], 0)), (False, (['clear', 'busy', 'seen'], 1)):
+            self.front = True
+            time.sleep(.05)
+            self.news.clear()
+            self.grabs.clear()
+            self.pressed.add(screen.KEYS['alt'])
+            time.sleep(.06)
+            self.front = not goes
+            time.sleep(.6)
+            self.pressed.clear()
+            time.sleep(.05)
+            self.assertEqual(([n for n, _ in self.news], len(self.grabs)), want)
+
+    def test_the_mouse_while_another_program_is_in_front(self):
+        """A click may bring the game to the front: then it counts there. The wheel is for what lies under the pointer."""
+        at, others = (5, 6), []
+        self.engine.keeps, self.engine.shown, self.front = 'stash', True, False
+        with mock.patch.object(screen, 'over', lambda w: others), mock.patch.object(screen, 'pointer', lambda: at):
+            time.sleep(.05)
+            Wheel.clicked = True
+            time.sleep(.08)
+            self.assertEqual(self.clicks(), [])         # as long as it is meant for the other program
+            self.front = True
+            time.sleep(.08)
+            self.assertEqual(self.clicks(), [(5, 6, False, False)])
+            self.front = False
+            time.sleep(.05)
+            Wheel.clicked = True
+            time.sleep(.5)
+            self.front = True                           # by something else, later
+            time.sleep(.08)
+            self.assertEqual(self.clicks(), [])
+            self.front = False
+            for self.front in False, True:          # also when the game is in front: the pointer may be over a program beside it
+                for at, others, there in ((5, 6), [], True), ((5, 6), [(0, 0, 100, 100)], False), ((-5, 6), [], False), ((5, GAME.h + 9), [], False):
+                    Wheel.turning = True
+                    time.sleep(.05)
+                    Wheel.turning = False
+                    time.sleep(.03)
+                    self.assertEqual(set(self.clicks()), {(5, 6, False, True)} if there else set(), (self.front, at, others))
+                    Wheel.clicked = True
+                    time.sleep(.06)
+                    self.assertEqual(self.clicks(), [(5, 6, False, False)] if there and self.front else [], (self.front, at, others))
+                    self.engine.clicked = -1e9
+
+    def test_the_stash_is_read_as_long_as_the_player_wants_it(self):
+        self.hold('alt')
+        self.assertIn('stash', Reader.asked[-1])
+        self.settings.stash = False
+        self.hold('alt')
+        self.assertNotIn('stash', Reader.asked[-1])
+
+    def test_after_a_click_only_labels_are_in_the_wrong_place(self):
+        cell, name = Tag((0, 0, 50, 50), 'cell', '5 ex', 5., 'a', side='bag'), Tag((0, 0, 50, 50), 'label', '5 ex', 5., 'b')
+        for kind, tags, want in ('stash', [cell], True), ('stash', [cell, name], False), ('ground', [name], False), ('ritual', [cell], True), ('stash', [name._replace(place='title')], False):
+            Reader.sees = Look(kind, tags, [])
+            self.pressed.add(screen.CLICK)
+            time.sleep(.05)
+            self.pressed.clear()
+            time.sleep(.05)
+            self.hold('alt')
+            self.assertEqual([v.still for n, v in self.news if n == 'seen'][-1], want, (kind, tags))
 
     def test_black_picture(self):
         screen.grab = lambda w: np.zeros((480, 640, 3), np.uint8)

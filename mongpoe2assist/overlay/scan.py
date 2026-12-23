@@ -9,10 +9,10 @@ import cv2
 from ..core.names import COUNT, Names, holed, number
 from ..core.ocr import Ocr, cut
 from ..core.prices import DAY
-from . import ground, lootfilter, ritual, rumours, runeshape
+from . import digits, ground, lootfilter, ritual, rumours, runeshape, stash
 
 DETECT = 704            # text is looked for in a copy of the picture this high
-KINDS = 'ritual', 'runeshape', 'rumours', 'ground'
+KINDS = 'ritual', 'stash', 'runeshape', 'rumours', 'ground'
 GRADES = {'S': 2, 'A': 2, 'B': 1}       # how much an island stands out by its rating
 SMALL = str.maketrans('OolIS', '00115')
 
@@ -26,12 +26,14 @@ class Tag(NamedTuple):
     name: str
     count: int = 1
     level: int = None   # how much it stands out, 0 to 3; None: by its worth
+    side: str = ''      # 'tab' or 'bag': it lies in the open stash tab or in the inventory
 
 
 class Look(NamedTuple):
     kind: str           # one of KINDS
     tags: list
     text: list          # boxes of all text that was seen; in the Ritual window of all cells with an item in them
+    cells: tuple = ()   # boxes of all cells with an item in them in the stash and the inventory
 
 
 class Scanner:
@@ -41,6 +43,7 @@ class Scanner:
         self.ocr = Ocr(threads, thai)
         self.book = self.names = self.reader = None
         self.styles, self.islands = lootfilter.Styles(), []
+        self.thai = False       # the typeface of the numbers on items, as it was last time
 
     def use(self, book, reader=None):
         """New prices, or None. `reader`: ritual.Reader made from them, or None while the pictures of the items are missing."""
@@ -51,8 +54,20 @@ class Scanner:
     def look(self, img, kinds=KINDS, unit='auto'):
         """What there is to see: an open window first, or else what lies on the ground."""
         self.unit = unit
-        if 'ritual' in kinds and self.reader and self.reader.find(img, everywhere=True):
-            return Look('ritual', self._offers(img), self.reader.filled(img))
+        favours = self.reader and {'ritual', 'stash'} & set(kinds) and self.reader.find(img, everywhere=True)
+        if 'stash' not in kinds or not self.reader:
+            return self._window(img, kinds, favours)
+        found = stash.read(self.reader, img, not favours)
+        bag = self._tags(img, found.bag, 'bag')
+        if found.tab:           # it covers all that could be read besides
+            return Look('stash', self._tags(img, found.tab, 'tab', found.special) + bag, [], found.cells)
+        look = self._window(img, kinds, favours)
+        return look._replace(kind='stash' if bag and look.kind == 'ground' else look.kind, tags=look.tags + bag, cells=found.cells)
+
+    def _window(self, img, kinds, favours):
+        """What there is beside stash and inventory. favours: the Ritual window is open."""
+        if 'ritual' in kinds and favours:
+            return Look('ritual', self._tags(img, self.reader.read(img)), self.reader.filled(img))
         if not {'runeshape', 'rumours', 'ground'} & set(kinds):
             return Look('ground', [], [])
         h = img.shape[0]
@@ -71,19 +86,44 @@ class Scanner:
             text = ('≤ ' if most else '~') + text
         return text + ' ×?' * (count == 0) + ' ?' * bool(doubt or item.thin or time.time() - self.book.when > DAY)
 
-    def _offers(self, img):
-        offers = self.reader.read(img)
-        out, counts = [], iter(self._counts(img, *zip(*((o.box, o.light) for o in offers if not o.items[0].rough))))
+    def _tags(self, img, offers, side='', special=False):
+        """The prices of ritual.Offers. special: they lie in a special stash tab."""
+        out, counts = [], iter(self._counts(img, [o for o in offers if ritual.most(o.items[0], special) > 1]))
         for o in offers:
-            best = o.items[0]
-            count = 1 if best.rough else next(counts)
-            if count is None:           # the number is hidden, unless this is an item without one
-                count = 0 if ritual.stacks(best) else 1
-            out.append(Tag(o.box, 'cell', self._price(best, count, o.doubt, len(o.items) > 1, 2), best.ex * max(1, count), best.name, count))
+            best, more, many = o.items[0], len(o.items) > 1, ritual.most(o.items[0], special)
+            seen = next(counts) if many > 1 else self._alone(img, o)
+            if side and not special and seen is None and o.doubt:
+                continue            # not sure what it is, and without the number that the game writes on all that stacks: that may be a part of some large thing nobody knows. In a special tab there are none
+            count = seen or 0       # none at all: the number is hidden
+            if count > many:
+                count = 0           # so many cannot lie there: a digit too much was read
+            # what only may be so dear does not stand out where everything has a price
+            out.append(Tag(o.box, 'cell', self._price(best, count, o.doubt, more, 2), best.ex * max(1, count), best.name, count, 1 if side and more else None, side))
         return out
 
-    def _counts(self, img, boxes=(), lights=()):
-        """How many pieces lie in each cell; 0 when the number cannot be read, None when there is none."""
+    def _alone(self, img, o):
+        """1 for a thing that does not stack; 0 when a number stands on it all the same: then the game has changed, and nobody has told ritual.most()."""
+        n = o.whole and o.box[2] == o.box[3] and digits.number(img, *o.corner, o.light, self.thai)
+        return 0 if n and n.sure and n.value > 1 else 1
+
+    def _counts(self, img, offers):
+        """How many pieces there are of each ritual.Offer; 0 when the number cannot be read, None when there is none, or a tooltip lies over it."""
+        some = [o for o in offers if o.whole]
+        boxes, lights = [o.box for o in some], [o.light for o in some]
+        seen = digits.read(img, [o.corner for o in some], lights, self.thai)
+        if seen:
+            numbers, self.thai = seen
+            out = [n and (n.value if n.sure else 0) for n in numbers]
+            doubt = [i for i, n in enumerate(numbers) if n and not n.sure]
+            for i, count in zip(doubt, self._read(img, [boxes[i] for i in doubt], [lights[i] for i in doubt])):          # two that see the same are right
+                out[i] = count if count == numbers[i].value else 0
+        else:                   # a typeface that is not known: then the text reader does what it can
+            out = self._read(img, boxes, lights)
+        out = iter(out)
+        return [next(out) if o.whole else 0 if o.whole is None else None for o in offers]
+
+    def _read(self, img, boxes=(), lights=()):
+        """The same with the text reader alone. It loses thin strokes in windows less than 1080 px high."""
         piles, down = [ritual.stack(img, b, l) for b, l in itertools.zip_longest(boxes, lights)], 0.
         if None in piles:           # the numbers stand where most of them are found
             thai = [ritual.stack(img, b, l, ritual.THAI) for b, l in itertools.zip_longest(boxes, lights)]

@@ -1,4 +1,5 @@
 """The control window, without showing it: every setting has a control, and every control changes its setting."""
+import gc
 import pathlib
 import tempfile
 import tkinter as tk
@@ -26,6 +27,8 @@ class Controls(unittest.TestCase):
     def tearDown(self):
         self.root.destroy()
         game.folder = self.folder
+        self.root = self.window = None
+        gc.collect()            # here and now, see tests/test_craft_window.py
 
     def changed(self, name):
         self.told.append(name)
