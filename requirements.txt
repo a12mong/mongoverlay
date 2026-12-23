@@ -1,0 +1,5 @@
+# what the program needs to run; tested with exactly these on Python 3.14
+numpy==2.4.1
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+rapidfuzz==4.0.1

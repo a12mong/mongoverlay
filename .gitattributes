@@ -1,0 +1,6 @@
+# the same line ends for everybody; cmd.exe wants its own
+* text=auto eol=lf
+*.bat text eol=crlf
+mongpoe2assist/assets/ocr/* -text
+*.png binary
+*.ico binary

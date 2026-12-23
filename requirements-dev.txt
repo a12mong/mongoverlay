@@ -1,0 +1,4 @@
+# for the tests (pillow draws their pictures) and for building the .exe
+-r requirements.txt
+pillow==12.3.0
+pyinstaller==6.22.3
